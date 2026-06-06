@@ -6,6 +6,13 @@ It's backtested with realistic costs, scored out of 10, compared against a
 benchmark, and put through a full post-backtest analysis so you can judge
 whether the edge is real.
 
+**Two markets, one platform.** A **Market** switch at the top of the sidebar
+toggles between **Equity (NSE / US)** and **Crypto (CoinDCX, INR)**. The crypto
+mode keeps every equity feature (verification, scoring, robustness, improve
+loop, history) and adds the things that make a crypto backtest honest:
+TDS-aware costs, CoinDCX data, 24×7/UTC handling, intraday timeframes, and a
+paper-trade-capable bot. See **[Crypto mode](#-crypto-mode-coindcx-inr)** below.
+
 ---
 
 ## 1. Running the app
@@ -295,6 +302,55 @@ Tips for good results:
 
 ---
 
+## 🪙 Crypto mode (CoinDCX, INR)
+
+Flip **Market → Crypto (CoinDCX, INR)** in the sidebar. Built for a beginner
+playing safe: **BTC/ETH only, INR pairs, low frequency (1d / 4h), long-only**.
+
+**What changes vs equity — and why:**
+
+| Area | Crypto behaviour |
+|---|---|
+| **Cost model (the big one)** | A **TDS-aware** model. The 1% TDS is charged on **every sell only** (Indian VDA rule), plus exchange fee + 18% GST + slippage on both sides. The engine charges buy and sell turnover at *separate* rates, so this is dot-accurate — not a symmetric fudge. Defaults ≈ CoinDCX (~0.5% fee); a round trip is ~2.5%. |
+| **Data** | OHLCV pulled from **CoinDCX's public candle API** for the pair you'll trade, cached locally, UTC-indexed, with gap reporting. CSV import also works. |
+| **Time** | 24×7, UTC, no sessions, no weekend skips. Annualisation uses the **actual** bar frequency (√365 for daily, not √252) — inferred from the data automatically. |
+| **Timeframes** | Intraday 1h / 2h / 4h … through 1d / 1w. |
+| **Execution realism** | Minimum order notional (sub-minimum rebalances are skipped, matching what the exchange would reject); maker/taker fee tiers. |
+| **Benchmark** | **Buy & Hold (HODL)** by default — the honest bar, since HODL pays just one sell at the very end while you pay TDS on every exit. |
+
+**Crypto-only analytics** (on top of all the equity ones):
+
+- **💸 Cost & TDS drag** — exactly how many rupees went to fees vs slippage vs
+  TDS, what share of your gross edge they ate, and cost-per-trade. Reconciles to
+  the engine's cost total to the rupee. *This is the single most important crypto
+  check: it shows why trading often loses to holding.*
+- **🌐 Crypto robustness** — **regime split** (did the edge live only in the
+  bull?), **walk-forward folds** (is it consistent across time or one lucky
+  stretch?), and **timing sensitivity** (does it survive a 1–2 bar later fill?).
+
+**⚠️ Data depth note:** CoinDCX's public endpoint serves only the most recent
+~1000 bars per pair (INR daily history starts ~Sep 2023). The local cache grows
+this over time as you re-fetch. For deeper history *now*, use a USDT pair
+(BTC/USDT) or import a CSV. The app reports any shortfall honestly.
+
+### Run it live (paper first)
+
+After a backtest you're happy with, open **📦 Export to bot** to download
+`bot_config.json`, then:
+
+```powershell
+python -m bot.runner --config bot_config.json          # one tick (paper)
+python -m bot.runner --config bot_config.json --loop   # 24x7 loop (paper)
+```
+
+The bot loads the **same** `generate_signals` code, computes the signal on
+closed UTC candles from CoinDCX, and sizes orders with the **same** min-notional
+rule — so live matches backtest. It is **paper (dry-run) by default**; going
+live requires setting `dry_run:false` and providing API keys. Full deployment,
+parity checklist and safety notes are in **[bot/README.md](bot/README.md)**.
+
+---
+
 ## 10. What each file does
 
 | File | Purpose |
@@ -308,8 +364,11 @@ Inside **`core/`**:
 
 | File | Purpose |
 |---|---|
-| [`core/constants.py`](core/constants.py) | **Single place for costs/charges, capital, risk-free rate, benchmark, examples.** |
+| [`core/constants.py`](core/constants.py) | **Single place for costs/charges, capital, risk-free rate, benchmark, examples.** Holds both the equity `CostModel` and the TDS-aware `CryptoCostModel`. |
 | [`core/data.py`](core/data.py) | CSV loading **and** ticker fetch (yfinance) → clean OHLCV. |
+| [`core/crypto_data.py`](core/crypto_data.py) | CoinDCX public-candle ingestion: caching, backward paging, gap reporting, UTC indexing. |
+| [`core/crypto_analytics.py`](core/crypto_analytics.py) | Crypto analytics: cost/TDS drag, regime split, walk-forward folds, timing sensitivity. |
+| [`core/execution.py`](core/execution.py) | Execution-realism overlay: minimum order notional + size rounding (off by default). |
 | [`core/llm.py`](core/llm.py) | Provider abstraction — Anthropic (Claude) & Google (Gemini), unified JSON/text calls. |
 | [`core/strategy_generator.py`](core/strategy_generator.py) | Turns the prompt into strategy code via `core/llm.py`; AST-sandboxes & runs it. |
 | [`core/indicators.py`](core/indicators.py) | Indicator library (SMA, EMA, RSI, MACD, Bollinger, ATR, …) available to strategies. |

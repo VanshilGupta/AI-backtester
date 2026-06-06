@@ -1,0 +1,281 @@
+{
+  "entries": {
+    "project overview code quality improvements architecture crypto backtester|tf=5|te=12": {
+      "created_epoch": 1780749250,
+      "files": [
+        "core\\crypto_analytics.py",
+        "core\\crypto_data.py",
+        "core\\analysis.py::quality_report",
+        "core\\constants.py::CryptoCostModel",
+        "core\\indicators.py"
+      ],
+      "mtimes_ns": {
+        "core\\crypto_analytics.py": 1780340675050235900,
+        "core\\crypto_data.py": 1780342590820737100,
+        "core\\analysis.py::quality_report": 1779436912818862800,
+        "core\\constants.py::CryptoCostModel": 1780340473265783900,
+        "core\\indicators.py": 1778933561508977600
+      },
+      "result": {
+        "ok": true,
+        "query": "project overview, code quality improvements, architecture, crypto backtester",
+        "graph_files": [
+          {
+            "id": "core\\crypto_analytics.py",
+            "kind": "file",
+            "path": "core\\crypto_analytics.py",
+            "ext": ".py",
+            "size": 11086,
+            "keywords": [
+              "costdrag",
+              "cost",
+              "drag",
+              "cost_drag",
+              "regimestats",
+              "regime",
+              "stats",
+              "regime_split",
+              "split",
+              "fold",
+              "walkforward",
+              "walk",
+              "forward",
+              "walk_forward",
+              "timingsensitivity",
+              "timing",
+              "sensitivity",
+              "timing_sensitivity",
+              "crypto",
+              "specific",
+              "analytics",
+              "layered",
+              "shared",
+              "engine",
+              "metrics",
+              "three",
+              "things",
+              "matter",
+              "more",
+              "than",
+              "equities",
+              "each",
+              "module",
+              "section",
+              "here"
+            ],
+            "summary": "\"\"\"Crypto-specific analytics layered on top of the shared engine/metrics. Contains 5 functions/classes: CostDrag, cost_drag, RegimeStats, regime_split, ....",
+            "file_hash": "7424b46c",
+            "_score": 17,
+            "_role": "code",
+            "_intent": "explain"
+          },
+          {
+            "id": "core\\crypto_data.py",
+            "kind": "file",
+            "path": "core\\crypto_data.py",
+            "ext": ".py",
+            "size": 14114,
+            "keywords": [
+              "cryptofetchresult",
+              "crypto",
+              "fetch",
+              "result",
+              "resolve_pair",
+              "resolve",
+              "pair",
+              "fetch_crypto_ohlcv",
+              "ohlcv",
+              "ingestion",
+              "from",
+              "coindcx",
+              "same",
+              "venue",
+              "trade",
+              "this",
+              "exists",
+              "user",
+              "premise",
+              "backtest",
+              "only",
+              "honest",
+              "prices",
+              "come",
+              "exchange",
+              "actually",
+              "execute"
+            ],
+            "summary": "\"\"\"Crypto OHLCV ingestion from CoinDCX - the same venue you'll trade on. Contains 3 functions/classes: CryptoFetchResult, resolve_pair, fetch_crypto_ohlcv.",
+            "file_hash": "eadf97ef",
+            "_score": 17,
+            "_role": "code",
+            "_intent": "explain"
+          },
+          {
+            "id": "core\\analysis.py::quality_report",
+            "kind": "symbol",
+            "path": "core\\analysis.py",
+            "ext": ".py",
+            "size": 73,
+            "keywords": [
+              "quality_report",
+              "quality",
+              "report"
+            ],
+            "symbol_type": "use_case",
+            "name": "quality_report",
+            "line_start": 244,
+            "line_end": 316,
+            "body_hash": "742b1e07",
+            "confidence": "high",
+            "exported": true,
+            "_score": 15,
+            "_role": "code",
+            "_intent": "explain"
+          },
+          {
+            "id": "core\\constants.py::CryptoCostModel",
+            "kind": "symbol",
+            "path": "core\\constants.py",
+            "ext": ".py",
+            "size": 89,
+            "keywords": [
+              "cryptocostmodel",
+              "crypto",
+              "cost",
+              "model"
+            ],
+            "symbol_type": "model",
+            "name": "CryptoCostModel",
+            "line_start": 91,
+            "line_end": 179,
+            "body_hash": "0489d01f",
+            "confidence": "high",
+            "exported": true,
+            "_score": 15,
+            "_role": "code",
+            "_intent": "explain"
+          },
+          {
+            "id": "core\\indicators.py",
+            "kind": "file",
+            "path": "core\\indicators.py",
+            "ext": ".py",
+            "size": 5732,
+            "keywords": [
+              "sma",
+              "ema",
+              "wma",
+              "stdev",
+              "zscore",
+              "roc",
+              "rsi",
+              "macd",
+              "bollinger",
+              "atr",
+              "rolling_high",
+              "rolling",
+              "high",
+              "rolling_low",
+              "low",
+              "crossover",
+              "crossunder",
+              "slope",
+              "vectorized",
+              "technical",
+              "indicator",
+              "helpers",
+              "exposed",
+              "generated",
+              "strategy",
+              "code",
+              "every",
+              "function",
+              "takes",
+              "returns",
+              "pandas",
+              "series",
+              "aligned",
+              "input",
+              "index",
+              "generate",
+              "signals"
+            ],
+            "summary": "\"\"\"Vectorized technical-indicator helpers exposed to generated strategy code. Contains 5 functions/classes: sma, ema, wma, stdev, ....",
+            "file_hash": "09130c55",
+            "_score": 14,
+            "_role": "code",
+            "_intent": "explain"
+          }
+        ],
+        "graph_edges": [
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": ".engine",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": ".indicators",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": ".metrics",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": "__future__",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": "dataclasses",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": "numpy",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_analytics.py",
+            "to": "pandas",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_data.py",
+            "to": ".data",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_data.py",
+            "to": "__future__",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_data.py",
+            "to": "dataclasses",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_data.py",
+            "to": "datetime",
+            "rel": "imports"
+          },
+          {
+            "from": "core\\crypto_data.py",
+            "to": "json",
+            "rel": "imports"
+          }
+        ],
+        "grep_hits": [],
+        "reuse_candidates": [],
+        "read_budget": {
+          "remaining_chars": 60000,
+          "reuse_gate_candidates": []
+        }
+      }
+    }
+  }
+}

@@ -14,11 +14,24 @@ from core.analysis import (
     return_distribution,
     rolling_sharpe,
 )
-from core.benchmark import BENCHMARKS
-from core.constants import DEFAULT_BENCHMARK, DEFAULTS, EXAMPLE_STRATEGIES, CostModel
+from core.benchmark import BENCHMARKS, CRYPTO_BENCHMARKS
+from core.constants import (
+    CRYPTO_EXAMPLE_STRATEGIES,
+    CRYPTO_INITIAL_CAPITAL,
+    CRYPTO_MIN_NOTIONAL_INR,
+    CRYPTO_RISK_FREE_RATE,
+    DEFAULT_BENCHMARK,
+    DEFAULT_CRYPTO_BENCHMARK,
+    DEFAULTS,
+    EXAMPLE_STRATEGIES,
+    CostModel,
+    CryptoCostModel,
+)
+from core.crypto_data import COINDCX_PAIRS, fetch_crypto_ohlcv
 from core.data import fetch_ohlcv, load_ohlcv
 from core.engine import BacktestConfig
 from core.evaluator import attach_llm_assessment
+from core.execution import ExecutionConfig
 from core.improve import improve_prompt_text, improve_strategy
 from core.llm import DEFAULT_PROVIDER, PROVIDER_ENV_KEYS, PROVIDER_MODELS
 from core.overlays import OverlayConfig
@@ -29,7 +42,7 @@ from core.strategy_generator import (
     StrategySpec,
     generate_strategy,
 )
-from core.verification import summarize, verify_data
+from core.verification import Check, summarize, verify_data
 
 st.set_page_config(
     page_title="AI Strategy Backtester", page_icon="📈", layout="wide"
@@ -293,7 +306,8 @@ def _monthly_heatmap(table) -> go.Figure:
 
 
 def _store_run(rr, *, df, cfg, overlay_cfg, source_desc, fetched_at,
-               data_checks, settings, risk_free, benchmark_name):
+               data_checks, settings, risk_free, benchmark_name,
+               exec_cfg=None, market="equity", benchmarks=None):
     """Build the LLM report, append to history, and persist the run. Shared by
     the initial backtest and the improvement loop."""
     report = format_llm_report(
@@ -308,6 +322,8 @@ def _store_run(rr, *, df, cfg, overlay_cfg, source_desc, fetched_at,
     st.session_state["history"] = st.session_state.get("history", []) + [record]
     st.session_state["result"] = {
         "rr": rr, "df": df, "cfg": cfg, "overlay_cfg": overlay_cfg,
+        "exec_cfg": exec_cfg, "market": market,
+        "benchmarks": benchmarks,
         "data_checks": data_checks, "source_desc": source_desc,
         "fetched_at": fetched_at, "analyzed_at": dt.datetime.now(),
         "n_bars": len(df), "date_span": (df.index[0].date(), df.index[-1].date()),
@@ -325,6 +341,14 @@ st.caption(
 # --- Sidebar ----------------------------------------------------------------
 with st.sidebar:
     st.header("Settings")
+    market = st.radio(
+        "Market",
+        ["Equity (NSE / US)", "Crypto (CoinDCX, INR)"],
+        help="Equity uses Yahoo Finance data and the Indian-equity cost model. "
+        "Crypto uses CoinDCX INR candles, a TDS-aware cost model (1% on every "
+        "sell), 24x7/UTC handling and intraday timeframes.",
+    )
+    is_crypto = market.startswith("Crypto")
     provider = st.selectbox(
         "Provider",
         list(PROVIDER_MODELS.keys()),
@@ -350,48 +374,109 @@ with st.sidebar:
         "(ANTHROPIC_API_KEY, or GEMINI_API_KEY / GOOGLE_API_KEY).",
     )
     st.divider()
+    _cap_default = CRYPTO_INITIAL_CAPITAL if is_crypto else DEFAULTS.initial_capital
     capital = st.number_input(
-        "Initial capital", min_value=1000.0,
-        value=float(DEFAULTS.initial_capital), step=1000.0,
+        "Initial capital" + (" (₹)" if is_crypto else ""), min_value=1000.0,
+        value=float(_cap_default), step=1000.0,
+        help="Crypto: start small and scale on proven performance."
+        if is_crypto else None,
     )
     lag = st.number_input(
         "Execution lag (bars)", min_value=0, max_value=5,
         value=int(DEFAULTS.execution_lag),
         help="Bars between signal and fill. 1 = no lookahead.",
     )
+    _rf_default = (CRYPTO_RISK_FREE_RATE if is_crypto else DEFAULTS.risk_free_rate)
     risk_free = st.number_input(
         "Risk-free rate (annual %)", min_value=0.0, max_value=20.0,
-        value=float(DEFAULTS.risk_free_rate * 100), step=0.25,
-        help="Used for excess-return Sharpe/Sortino and CAPM alpha.",
+        value=float(_rf_default * 100), step=0.25,
+        help="Used for excess-return Sharpe/Sortino and CAPM alpha. Crypto is "
+        "often judged vs 0; the INR cash rate is the honest opportunity cost."
+        if is_crypto else "Used for excess-return Sharpe/Sortino and CAPM alpha.",
     ) / 100.0
+
+    _bench_dict = CRYPTO_BENCHMARKS if is_crypto else BENCHMARKS
+    _bench_default = DEFAULT_CRYPTO_BENCHMARK if is_crypto else DEFAULT_BENCHMARK
     benchmark_name = st.selectbox(
-        "Benchmark", list(BENCHMARKS.keys()),
-        index=list(BENCHMARKS.keys()).index(DEFAULT_BENCHMARK),
+        "Benchmark", list(_bench_dict.keys()),
+        index=list(_bench_dict.keys()).index(_bench_default),
         help="Your strategy is compared against this, run through the same "
-        "engine and costs for a fair comparison.",
+        "engine and costs for a fair comparison."
+        + (" HODL only pays one sell (at the end), so beating it after the 1% "
+           "TDS is a genuinely hard bar." if is_crypto else ""),
     )
 
     st.divider()
-    st.subheader("Charges (per side, bps)")
-    st.caption("Defaults = realistic NSE delivery. Edit for your market/segment.")
-    d = DEFAULTS.cost_model
-    cost_model = CostModel(
-        brokerage_bps=st.number_input("Brokerage", 0.0, value=d.brokerage_bps, step=0.5),
-        stt_bps=st.number_input("STT / CTT", 0.0, value=d.stt_bps, step=0.5),
-        exchange_txn_bps=st.number_input(
-            "Exchange txn", 0.0, value=d.exchange_txn_bps, step=0.01, format="%.4f"
-        ),
-        sebi_bps=st.number_input(
-            "SEBI", 0.0, value=d.sebi_bps, step=0.01, format="%.4f"
-        ),
-        stamp_duty_bps=st.number_input("Stamp duty", 0.0, value=d.stamp_duty_bps, step=0.1),
-        gst_pct=st.number_input("GST %", 0.0, value=d.gst_pct, step=1.0),
-        slippage_bps=st.number_input("Slippage", 0.0, value=d.slippage_bps, step=0.5),
-    )
-    st.info(
-        f"Effective **{cost_model.effective_bps_per_turnover():.2f} bps/side** "
-        f"→ round trip ≈ **{cost_model.round_trip_pct():.3f}%** of notional."
-    )
+    if is_crypto:
+        st.subheader("Crypto charges")
+        st.caption(
+            "Defaults ≈ CoinDCX. The 1% TDS is charged on **every sell** — this "
+            "is the single biggest reason to trade rarely."
+        )
+        cd = CryptoCostModel()
+        _use_maker = st.toggle(
+            "Assume maker fills (else taker)", value=cd.use_maker,
+            help="Taker is the conservative default. Maker only if your orders "
+            "rest on the book.",
+        )
+        cost_model = CryptoCostModel(
+            taker_fee_bps=st.number_input(
+                "Taker fee (bps)", 0.0, value=cd.taker_fee_bps, step=1.0,
+                help="CoinDCX standard ≈ 50 bps (0.5%).",
+            ),
+            maker_fee_bps=st.number_input(
+                "Maker fee (bps)", 0.0, value=cd.maker_fee_bps, step=1.0,
+            ),
+            use_maker=_use_maker,
+            gst_pct=st.number_input("GST % (on fee)", 0.0, value=cd.gst_pct, step=1.0),
+            slippage_bps=st.number_input(
+                "Slippage (bps/side)", 0.0, value=cd.slippage_bps, step=1.0,
+            ),
+            tds_pct=st.number_input(
+                "TDS % (on every sell)", 0.0, value=cd.tds_pct, step=0.1,
+                format="%.2f",
+                help="Indian VDA TDS. 1% withheld on the sale value of every "
+                "exit. Charged on sells only.",
+            ),
+        )
+        st.info(
+            f"Per side (ex-TDS) **{cost_model.per_side_bps():.1f} bps** · "
+            f"TDS on sell **{cost_model.tds_bps():.0f} bps** → "
+            f"round trip ≈ **{cost_model.round_trip_pct():.3f}%** of notional."
+        )
+        st.subheader("Execution realism")
+        min_notional = st.number_input(
+            "Min order notional (₹)", 0.0, value=float(CRYPTO_MIN_NOTIONAL_INR),
+            step=50.0,
+            help="Trades whose INR value is below this can't be placed live, so "
+            "the backtest skips them too (matches the bot).",
+        )
+        exec_cfg = ExecutionConfig(
+            enabled=min_notional > 0, min_notional=min_notional,
+            initial_capital=capital,
+        )
+    else:
+        st.subheader("Charges (per side, bps)")
+        st.caption("Defaults = realistic NSE delivery. Edit for your market/segment.")
+        d = DEFAULTS.cost_model
+        cost_model = CostModel(
+            brokerage_bps=st.number_input("Brokerage", 0.0, value=d.brokerage_bps, step=0.5),
+            stt_bps=st.number_input("STT / CTT", 0.0, value=d.stt_bps, step=0.5),
+            exchange_txn_bps=st.number_input(
+                "Exchange txn", 0.0, value=d.exchange_txn_bps, step=0.01, format="%.4f"
+            ),
+            sebi_bps=st.number_input(
+                "SEBI", 0.0, value=d.sebi_bps, step=0.01, format="%.4f"
+            ),
+            stamp_duty_bps=st.number_input("Stamp duty", 0.0, value=d.stamp_duty_bps, step=0.1),
+            gst_pct=st.number_input("GST %", 0.0, value=d.gst_pct, step=1.0),
+            slippage_bps=st.number_input("Slippage", 0.0, value=d.slippage_bps, step=0.5),
+        )
+        exec_cfg = ExecutionConfig()  # disabled; equity path unchanged
+        st.info(
+            f"Effective **{cost_model.effective_bps_per_turnover():.2f} bps/side** "
+            f"→ round trip ≈ **{cost_model.round_trip_pct():.3f}%** of notional."
+        )
 
     st.divider()
     with st.expander("🛡️ Risk overlay (optional)"):
@@ -431,28 +516,60 @@ with st.sidebar:
 
 # --- Data source ------------------------------------------------------------
 st.markdown("#### 1 · Data")
-src = st.radio(
-    "Data source", ["Upload CSV", "Fetch by ticker"],
-    horizontal=True, label_visibility="collapsed",
-)
 data_args: dict = {}
-if src == "Upload CSV":
-    uploaded = st.file_uploader("OHLCV dataset (CSV)", type=["csv"])
-    data_args = {"mode": "csv", "uploaded": uploaded}
-else:
-    c = st.columns([1.2, 1, 1, 1])
-    ticker = c[0].text_input("Ticker", placeholder="RELIANCE.NS / AAPL / BTC-USD")
-    start = c[1].date_input("Start", value=dt.date.today() - dt.timedelta(days=365 * 8))
-    end = c[2].date_input("End", value=dt.date.today())
-    interval = c[3].selectbox("Interval", ["1d", "1wk", "1h", "1mo"], index=0)
-    st.caption(
-        "NSE needs a `.NS` suffix (RELIANCE.NS), indices use `^` (^NSEI, ^GSPC), "
-        "crypto is `BTC-USD`. Data via Yahoo Finance."
+if is_crypto:
+    src = st.radio(
+        "Data source", ["Fetch from CoinDCX", "Upload CSV"],
+        horizontal=True, label_visibility="collapsed",
     )
-    data_args = {
-        "mode": "ticker", "ticker": ticker,
-        "start": start, "end": end, "interval": interval,
-    }
+    if src == "Upload CSV":
+        uploaded = st.file_uploader(
+            "OHLCV dataset (CSV, UTC timestamps)", type=["csv"]
+        )
+        data_args = {"mode": "csv", "uploaded": uploaded}
+    else:
+        c = st.columns([1.2, 1, 1, 1])
+        pair = c[0].selectbox("Pair", list(COINDCX_PAIRS.keys()), index=0)
+        cinterval = c[1].selectbox(
+            "Interval", ["1d", "4h", "1h", "2h", "6h", "8h", "1w"], index=0,
+            help="Low frequency (1d / 4h) suits the 1% TDS — fewer, bigger moves.",
+        )
+        cstart = c[2].date_input(
+            "Start", value=dt.date.today() - dt.timedelta(days=365 * 3),
+            key="cstart",
+        )
+        cend = c[3].date_input("End", value=dt.date.today(), key="cend")
+        st.caption(
+            "Candles pulled from CoinDCX and cached locally (UTC, 24×7). INR "
+            "pairs may have limited early history; gaps are reported, never "
+            "fabricated."
+        )
+        data_args = {
+            "mode": "crypto", "pair": pair, "interval": cinterval,
+            "start": cstart, "end": cend,
+        }
+else:
+    src = st.radio(
+        "Data source", ["Upload CSV", "Fetch by ticker"],
+        horizontal=True, label_visibility="collapsed",
+    )
+    if src == "Upload CSV":
+        uploaded = st.file_uploader("OHLCV dataset (CSV)", type=["csv"])
+        data_args = {"mode": "csv", "uploaded": uploaded}
+    else:
+        c = st.columns([1.2, 1, 1, 1])
+        ticker = c[0].text_input("Ticker", placeholder="RELIANCE.NS / AAPL / BTC-USD")
+        start = c[1].date_input("Start", value=dt.date.today() - dt.timedelta(days=365 * 8))
+        end = c[2].date_input("End", value=dt.date.today())
+        interval = c[3].selectbox("Interval", ["1d", "1wk", "1h", "1mo"], index=0)
+        st.caption(
+            "NSE needs a `.NS` suffix (RELIANCE.NS), indices use `^` (^NSEI, ^GSPC), "
+            "crypto is `BTC-USD`. Data via Yahoo Finance."
+        )
+        data_args = {
+            "mode": "ticker", "ticker": ticker,
+            "start": start, "end": end, "interval": interval,
+        }
 
 # --- Strategy idea ----------------------------------------------------------
 st.markdown("#### 2 · Strategy")
@@ -467,12 +584,14 @@ pasted_code = ""
 custom_name = "Custom strategy"
 custom_direction = "long_only"
 
+examples = CRYPTO_EXAMPLE_STRATEGIES if is_crypto else EXAMPLE_STRATEGIES
+
 if strat_mode == "Describe it (AI writes the code)":
-    labels = ["— write my own —"] + [e[0] for e in EXAMPLE_STRATEGIES]
+    labels = ["— write my own —"] + [e[0] for e in examples]
     choice = st.selectbox("Start from an example", labels)
     preset = ""
     if choice != labels[0]:
-        ex = next(e for e in EXAMPLE_STRATEGIES if e[0] == choice)
+        ex = next(e for e in examples if e[0] == choice)
         preset = ex[1]
         st.caption(f"📂 Suggested data: {ex[2]}")
     prompt = st.text_area(
@@ -483,7 +602,7 @@ if strat_mode == "Describe it (AI writes the code)":
         "200-day SMA and RSI(14) is below 70; exit on the reverse cross.",
     )
 else:
-    ex_labels = ["— blank / my own —"] + [e[0] for e in EXAMPLE_STRATEGIES]
+    ex_labels = ["— blank / my own —"] + [e[0] for e in examples]
     ex_choice = st.selectbox(
         "Prefill with an example strategy's code",
         ex_labels,
@@ -492,7 +611,7 @@ else:
     )
     seed_code, seed_name, dir_idx = "", "Custom strategy", 0
     if ex_choice != ex_labels[0]:
-        ex = next(e for e in EXAMPLE_STRATEGIES if e[0] == ex_choice)
+        ex = next(e for e in examples if e[0] == ex_choice)
         seed_code, seed_name = ex[3], ex[0]
         st.caption(f"📂 Suggested data: {ex[2]}")
 
@@ -548,6 +667,7 @@ if run:
             st.error("Paste your generate_signals(df) code.")
             st.stop()
 
+    crypto_data_notes: list[str] = []
     try:
         if data_args["mode"] == "csv":
             if data_args["uploaded"] is None:
@@ -555,6 +675,17 @@ if run:
                 st.stop()
             df = load_ohlcv(data_args["uploaded"])
             source_desc = f"Uploaded CSV · {data_args['uploaded'].name}"
+        elif data_args["mode"] == "crypto":
+            with st.spinner(
+                f"Fetching {data_args['pair']} {data_args['interval']} from CoinDCX…"
+            ):
+                fr = fetch_crypto_ohlcv(
+                    data_args["pair"], interval=data_args["interval"],
+                    start=data_args["start"], end=data_args["end"],
+                )
+            df = fr.df
+            source_desc = fr.source
+            crypto_data_notes = fr.notes
         else:
             if not data_args["ticker"].strip():
                 st.error("Enter a ticker symbol.")
@@ -575,6 +706,8 @@ if run:
         st.stop()
 
     data_checks = verify_data(df, source_desc)
+    for _note in crypto_data_notes:  # CoinDCX gap report -> visible WARN check
+        data_checks.append(Check("Data gaps (UTC grid)", "warn", _note))
     if any(c.status == "fail" for c in data_checks):
         st.markdown("#### Data verification")
         _render_checks(data_checks)
@@ -587,17 +720,27 @@ if run:
         cost_model=cost_model,
     )
     settings = {
+        "market": "crypto" if is_crypto else "equity",
         "initial_capital": capital,
         "execution_lag": int(lag),
         "risk_free": risk_free,
         "benchmark": benchmark_name,
         "cost_bps_per_side": round(cost_model.effective_bps_per_turnover(), 2),
         "train_frac": train_frac,
+        "min_notional": exec_cfg.min_notional if exec_cfg.active else None,
         "overlay": {
             "vol_target": overlay_cfg.target_ann_vol if overlay_cfg.vol_target_enabled else None,
             "dd_breaker": overlay_cfg.dd_limit if overlay_cfg.dd_breaker_enabled else None,
         },
     }
+    if is_crypto and data_args["mode"] == "crypto":
+        settings["pair"] = data_args["pair"]
+        settings["pair_code"] = COINDCX_PAIRS.get(data_args["pair"], data_args["pair"])
+        settings["interval"] = data_args["interval"]
+    elif is_crypto:
+        settings["pair"] = "BTC/INR"
+        settings["pair_code"] = "I-BTC_INR"
+        settings["interval"] = "4h"
     try:
         if use_ai:
             with st.spinner(f"{provider} is designing the strategy…"):
@@ -618,7 +761,8 @@ if run:
             rr = run_full(
                 df, spec, cfg, benchmark_name=benchmark_name,
                 risk_free_rate=risk_free, overlay_cfg=overlay_cfg,
-                train_frac=train_frac,
+                train_frac=train_frac, benchmarks=_bench_dict,
+                exec_cfg=exec_cfg, market="crypto" if is_crypto else "equity",
             )
         if not rr.ok:
             st.markdown("#### Strategy code verification")
@@ -643,6 +787,8 @@ if run:
         rr, df=df, cfg=cfg, overlay_cfg=overlay_cfg, source_desc=source_desc,
         fetched_at=fetched_at, data_checks=data_checks, settings=settings,
         risk_free=risk_free, benchmark_name=benchmark_name,
+        exec_cfg=exec_cfg, market="crypto" if is_crypto else "equity",
+        benchmarks=_bench_dict,
     )
 
 if "result" in st.session_state:
@@ -983,6 +1129,163 @@ if "result" in st.session_state:
             use_container_width=True, hide_index=True,
         )
 
+    # --- Crypto-only analytics --------------------------------------------
+    if rr.market == "crypto" and rr.cost_drag is not None:
+        cd = rr.cost_drag
+        with st.expander("💸 Cost & TDS drag — what the exchange and taxman took",
+                         expanded=True):
+            st.caption(
+                "The single most important crypto check. The 1% TDS is charged "
+                "on every sell; with fees and slippage it is why a strategy that "
+                "trades often almost always loses to simply holding."
+            )
+            cc1 = st.columns(4)
+            cc1[0].metric("Total costs", f"₹{cd.total_inr:,.0f}",
+                          help="Fees + GST + slippage + TDS, in rupees. "
+                          "Reconciles exactly to the engine's cost total.")
+            cc1[1].metric("of which TDS", f"₹{cd.tds_inr:,.0f}",
+                          delta=f"{cd.tds_share_of_total:.0%} of costs",
+                          delta_color="off",
+                          help="1% withheld on every sell's proceeds.")
+            cc1[2].metric("Fees + GST", f"₹{cd.fees_inr:,.0f}")
+            cc1[3].metric("Slippage", f"₹{cd.slippage_inr:,.0f}")
+            cc2 = st.columns(4)
+            cc2[0].metric("Cost / capital", f"{cd.cost_pct_of_capital:.1%}",
+                          help="Total costs as a share of starting capital.")
+            _gross_eaten = (f"{cd.cost_pct_of_gross:.0%}"
+                            if cd.cost_pct_of_gross == cd.cost_pct_of_gross
+                            else "n/a (no gross profit)")
+            cc2[1].metric("Gross edge eaten", _gross_eaten,
+                          help="Share of pre-cost profit consumed by costs. "
+                          "Over 100% means costs turned a gross gain into a net "
+                          "loss.")
+            cc2[2].metric("Round-trip cost", f"{cd.round_trip_pct:.2f}%",
+                          help="Modelled cost of one full buy+sell.")
+            cc2[3].metric("Cost / trade", f"₹{cd.cost_per_trade_inr:,.0f}")
+            st.caption(
+                f"Gross PnL ₹{cd.gross_pnl_inr:,.0f} → after costs "
+                f"₹{cd.net_pnl_inr:,.0f}. "
+                + ("Costs reconcile to the engine total to the rupee."
+                   if abs(cd.total_inr - result.total_costs) < 1.0 else "")
+            )
+            if rr.exec_notes:
+                for n in rr.exec_notes:
+                    st.caption("⚙️ " + n)
+
+    if rr.market == "crypto" and rr.regimes is not None:
+        with st.expander("🌐 Crypto robustness — regime, walk-forward & timing"):
+            st.markdown("**Where the money was made (market regime)**")
+            st.caption(
+                "Crypto edges often live only in bull trends. A strategy that "
+                "only works in one regime is fragile."
+            )
+            st.dataframe(
+                {
+                    "Regime": [r.regime for r in rr.regimes],
+                    "% of period": [f"{r.pct_of_period:.0%}" for r in rr.regimes],
+                    "Strategy return": [f"{r.strategy_return:+.1%}" for r in rr.regimes],
+                    "Market (HODL)": [f"{r.market_return:+.1%}" for r in rr.regimes],
+                    "Exposure": [f"{r.exposure:.0%}" for r in rr.regimes],
+                },
+                use_container_width=True, hide_index=True,
+            )
+
+            if rr.walk_fwd is not None:
+                wf = rr.walk_fwd
+                wf_status = "good" if wf.consistent else "warn"
+                st.markdown("**Walk-forward folds (consistency over time)**")
+                st.markdown(
+                    f'<div class="qa qa-{wf_status}">'
+                    f'{wf.pct_folds_profitable:.0%} of {wf.n_folds} folds '
+                    f'profitable, {wf.pct_folds_positive_sharpe:.0%} with '
+                    f'positive Sharpe (worst fold Sharpe '
+                    f'{wf.worst_fold_sharpe:.2f}). '
+                    f'{"Consistent across time." if wf.consistent else "Edge is concentrated in some periods — treat with caution."}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                st.dataframe(
+                    {
+                        "Fold": [f.index for f in wf.folds],
+                        "From": [f.start.date() for f in wf.folds],
+                        "To": [f.end.date() for f in wf.folds],
+                        "CAGR": [f"{f.cagr:+.1%}" for f in wf.folds],
+                        "Sharpe": [f"{f.sharpe:.2f}" for f in wf.folds],
+                        "Max DD": [f"{f.max_drawdown:.1%}" for f in wf.folds],
+                        "Trades": [f.num_trades for f in wf.folds],
+                    },
+                    use_container_width=True, hide_index=True,
+                )
+
+            if rr.timing is not None:
+                tm = rr.timing
+                tm_status = "good" if tm.robust else "warn"
+                st.markdown("**Timing sensitivity (fragility to a 1–2 bar delay)**")
+                st.markdown(
+                    f'<div class="qa qa-{tm_status}">'
+                    f'Sharpe spread across execution lags '
+                    f'{tm.sharpe_spread:.2f}. '
+                    f'{"Robust to a slightly later fill." if tm.robust else "Sharpe swings a lot with timing — likely relying on a precise fill (fragile)."}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                st.dataframe(
+                    {
+                        "Execution lag (bars)": [r["lag"] for r in tm.rows],
+                        "Sharpe": [f"{r['sharpe']:.2f}" for r in tm.rows],
+                        "CAGR": [f"{r['cagr']:+.1%}" for r in tm.rows],
+                        "Max DD": [f"{r['max_drawdown']:.1%}" for r in tm.rows],
+                    },
+                    use_container_width=True, hide_index=True,
+                )
+
+    if rr.market == "crypto":
+        with st.expander("📦 Export to bot — run this strategy live / paper 24×7"):
+            st.caption(
+                "Download a config the bot reads to trade this exact strategy "
+                "on CoinDCX (paper by default). The bot uses the same code, the "
+                "same min-notional rule, and the same TDS-aware sizing. See "
+                "bot/README.md."
+            )
+            _cm = R["cfg"].cost_model
+            _st = R["settings"]
+            bot_payload = {
+                "schema": 1,
+                "created": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "strategy_name": spec.name,
+                "strategy_code": spec.code,
+                "direction": spec.direction,
+                "pair": _st.get("pair", "BTC/INR"),
+                "pair_code": _st.get("pair_code", "I-BTC_INR"),
+                "interval": _st.get("interval", "4h"),
+                "capital_inr": float(R["cfg"].initial_capital),
+                "min_notional_inr": float(
+                    R["settings"].get("min_notional") or 200.0
+                ),
+                "warmup_bars": 400,
+                "max_position_fraction": 1.0,
+                "taker_fee_bps": getattr(_cm, "taker_fee_bps", 50.0),
+                "maker_fee_bps": getattr(_cm, "maker_fee_bps", 50.0),
+                "use_maker": getattr(_cm, "use_maker", False),
+                "gst_pct": getattr(_cm, "gst_pct", 18.0),
+                "slippage_bps": getattr(_cm, "slippage_bps", 15.0),
+                "tds_pct": getattr(_cm, "tds_pct", 1.0),
+                "risk_free_rate": R["rf_used"],
+                "dry_run": True,
+            }
+            import json as _json
+            st.download_button(
+                "⬇️ Download bot_config.json",
+                data=_json.dumps(bot_payload, indent=2),
+                file_name="bot_config.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+            st.caption(
+                "Then: `python -m bot.runner --config bot_config.json` "
+                "(paper). Set `dry_run:false` + API keys to go live."
+            )
+
     with st.expander("📖 Glossary — what every term means (plain English)"):
         for term, desc in GLOSSARY.items():
             st.markdown(f"- **{term}** — {desc}")
@@ -1033,12 +1336,15 @@ if "result" in st.session_state:
                             rr.spec, rr, provider=provider, model=model,
                             api_key=api_key,
                         )
+                    _mkt = R.get("market", "equity")
                     with st.spinner("Re-verifying & stress-testing…"):
                         rr2 = run_full(
                             R["df"], new_spec, R["cfg"],
                             benchmark_name=bench_name, risk_free_rate=rf_used,
                             overlay_cfg=R["overlay_cfg"],
                             train_frac=R["settings"]["train_frac"],
+                            benchmarks=R.get("benchmarks"),
+                            exec_cfg=R.get("exec_cfg"), market=_mkt,
                         )
                     if not rr2.ok:
                         st.markdown("**Improved code failed verification:**")
@@ -1056,6 +1362,8 @@ if "result" in st.session_state:
                             fetched_at=R["fetched_at"], data_checks=data_checks,
                             settings=R["settings"], risk_free=rf_used,
                             benchmark_name=bench_name,
+                            exec_cfg=R.get("exec_cfg"), market=_mkt,
+                            benchmarks=R.get("benchmarks"),
                         )
                         st.success("Improved strategy backtested — showing the "
                                    "new run. Previous run saved to history.")

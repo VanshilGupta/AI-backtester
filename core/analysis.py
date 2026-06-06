@@ -94,7 +94,10 @@ def drawdown_table(equity: pd.Series, top: int = 5) -> pd.DataFrame:
                 "Length (days)": length,
             }
         )
-    out = pd.DataFrame(rows).sort_values("Depth %").head(top)
+    df_out = pd.DataFrame(rows)
+    if df_out.empty or "Depth %" not in df_out.columns:
+        return df_out
+    out = df_out.sort_values("Depth %").head(top)
     return out.reset_index(drop=True)
 
 

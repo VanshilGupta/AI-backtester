@@ -1,0 +1,2 @@
+{"timestamp": "2026-06-06T12:34:10.950203+00:00", "tool": "graph_retrieve", "payload": {"query": "project overview, code quality improvements, architecture, crypto backtester", "top_files": 5, "top_edges": 12}}
+{"timestamp": "2026-06-06T12:34:10.973672+00:00", "tool": "graph_continue", "payload": {"query": "project overview, code quality improvements, architecture, crypto backtester", "mode": "retrieve_then_read", "confidence": "high", "recommended_files": ["core\\crypto_analytics.py", "core\\crypto_data.py", "core\\analysis.py::quality_report"]}}

@@ -1,0 +1,1 @@
+{"timestamp": "2026-06-06T12:36:10.744470+00:00", "model": "claude-sonnet-4-6", "input_tokens": 41, "output_tokens": 3724, "cache_creation_input_tokens": 31672, "cache_read_input_tokens": 387345, "total_tokens": 422782, "cost_usd": 0.290957, "project": "C:\\Personal\\backtester", "description": "auto", "mode": "session"}

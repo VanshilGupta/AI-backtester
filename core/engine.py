@@ -38,6 +38,12 @@ class BacktestResult:
     periods_per_year: float
     total_costs: float            # cumulative cost paid, in currency
     config: BacktestConfig
+    # Turnover split into the part that increased exposure (buys) and the part
+    # that reduced it (sells). Used by the crypto cost-drag breakdown to charge
+    # TDS on sells only. Default None so older constructors stay valid.
+    buy_turnover: pd.Series | None = None
+    sell_turnover: pd.Series | None = None
+    costs: pd.Series | None = None   # per-bar cost as a fraction of capital
 
 
 def _infer_periods_per_year(index: pd.DatetimeIndex) -> float:
@@ -95,10 +101,18 @@ def run_backtest(
     asset_returns = close.pct_change().fillna(0.0)
     gross = held * asset_returns
 
-    turnover = held.diff().abs()
-    turnover.iloc[0] = abs(held.iloc[0])
-    cost_rate = cfg.cost_model.cost_rate()
-    costs = turnover * cost_rate
+    # Split the position change into buys (exposure up) and sells (exposure
+    # down). Costs are charged at separate rates so crypto can apply its 1% TDS
+    # to sells only. For symmetric (equity) cost models buy_rate == sell_rate,
+    # so buy_turnover*r + sell_turnover*r == |held.diff()|*r — i.e. identical to
+    # the original single-rate `turnover * cost_rate` formula.
+    delta = held.diff()
+    delta.iloc[0] = held.iloc[0]
+    buy_turnover = delta.clip(lower=0.0)
+    sell_turnover = (-delta).clip(lower=0.0)
+    buy_rate = cfg.cost_model.buy_cost_rate()
+    sell_rate = cfg.cost_model.sell_cost_rate()
+    costs = buy_turnover * buy_rate + sell_turnover * sell_rate
 
     net = gross - costs
     equity = cfg.initial_capital * (1.0 + net).cumprod()
@@ -121,4 +135,7 @@ def run_backtest(
         periods_per_year=_infer_periods_per_year(df.index),
         total_costs=total_costs,
         config=cfg,
+        buy_turnover=buy_turnover,
+        sell_turnover=sell_turnover,
+        costs=costs,
     )
