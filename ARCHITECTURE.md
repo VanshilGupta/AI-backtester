@@ -796,11 +796,23 @@ changed), not on gross notional. This is the correct treatment: if you go from
 0 to fully long, turnover = 1.0; if you stay fully long, turnover = 0.
 
 ```
-turnover[t] = |held[t] - held[t-1]|        ← abs position change
-costs[t]    = turnover[t] × cost_rate       ← bps / 10000
-net[t]      = gross[t] - costs[t]
+Δ[t]          = held[t] - held[t-1]            ← signed position change
+buy_turnover  = max(Δ, 0)                       ← exposure increased (a buy)
+sell_turnover = max(-Δ, 0)                      ← exposure decreased (a sell)
+costs[t]      = buy_turnover × buy_rate  +  sell_turnover × sell_rate
+net[t]        = gross[t] - costs[t]
+```
 
-cost_rate = (brokerage + STT + exchange + SEBI + stamp + GST + slippage) / 10000
+For the **equity** `CostModel`, `buy_rate == sell_rate == cost_rate`, so this is
+algebraically identical to the old single-rate `turnover × cost_rate` (the
+equity backtest is byte-for-byte unchanged). The split exists so the **crypto**
+`CryptoCostModel` can charge the **1% TDS on sells only** — an asymmetry no
+symmetric per-side number can express:
+
+```
+equity cost_rate = (brokerage + STT + exchange + SEBI + stamp + GST + slippage) / 10000
+crypto buy_rate  = (fee + GST_on_fee + slippage) / 10000
+crypto sell_rate = (fee + GST_on_fee + slippage) / 10000  +  TDS%      ← +1% on every exit
 ```
 
 GST is charged only on the statutory fees (brokerage + exchange + SEBI), not on
@@ -872,3 +884,43 @@ reply into the "Paste my own code" box.
 | Dark theme colours / font | `.streamlit/config.toml` |
 | Monte Carlo simulation count | `core/pipeline.py` → `monte_carlo(..., n_sims=500)` |
 | Default train/test split fraction | `core/constants.py` or sidebar slider |
+| Crypto fees / GST / slippage / TDS | `core/constants.py` → `CryptoCostModel` field defaults |
+| Crypto pairs / intervals | `core/crypto_data.py` → `COINDCX_PAIRS`, `SUPPORTED_INTERVALS` |
+| Crypto min order notional | `core/constants.py` → `CRYPTO_MIN_NOTIONAL_INR` |
+| Crypto benchmarks | `core/benchmark.py` → `CRYPTO_BENCHMARKS` |
+| Crypto example strategies | `core/constants.py` → `CRYPTO_EXAMPLE_STRATEGIES` |
+
+---
+
+## 10. Crypto expansion (CoinDCX)
+
+The crypto capability is layered onto the same engine/metrics/robustness so the
+two markets can never drift apart. A `market="crypto"` flag through
+`pipeline.run_full` selects crypto behaviour; equity is the default and is
+unchanged.
+
+**New / changed modules**
+
+| Module | Role |
+|---|---|
+| `constants.CryptoCostModel` | TDS-aware cost model. `buy_cost_rate()` = fee+GST+slippage; `sell_cost_rate()` = that **+ 1% TDS**. `CostModel` gained matching `buy_cost_rate()/sell_cost_rate()` (both == `cost_rate()`) so the engine can treat both uniformly. |
+| `engine.run_backtest` | Splits turnover into `buy_turnover`/`sell_turnover` and charges them separately (see §6). Stores both plus the per-bar `costs` series on `BacktestResult` for the drag breakdown. |
+| `crypto_data` | CoinDCX public-candle fetch → cache (CSV) → gap report → clean tz-naive UTC frame (reuses `data._finalise`). Honest depth note when the ~1000-bar window can't reach the requested start. |
+| `crypto_analytics` | `cost_drag` (fees/slippage/TDS in INR, reconciles to `total_costs`), `regime_split` (bull/bear/chop), `walk_forward` (k time-folds), `timing_sensitivity` (Sharpe vs execution lag). |
+| `execution` | `apply_execution`: causal min-notional / size-step overlay. Off by default (equity untouched). |
+| `benchmark.CRYPTO_BENCHMARKS` | HODL / 200-bar SMA trend / 50% invested, timeframe-agnostic. |
+| `bot/` | Paper-trade-capable runner that reuses the **same** compiled strategy and min-notional rule. `config.py`, `exchange.py`, `strategy_runtime.py`, `runner.py`, `README.md`. |
+
+**Annualisation** is unchanged code: `_infer_periods_per_year` reads the real
+calendar span, so 24×7 daily data yields ppy ≈ 365 (√365 Sharpe) and 4h ≈ 2190
+— correct for crypto with no special-casing.
+
+**`pipeline.run_full` new keyword args:** `benchmarks` (registry), `exec_cfg`
+(execution overlay), `market` (`"equity"`|`"crypto"`). In crypto mode it also
+attaches `cost_drag`, `regimes`, `walk_fwd`, `timing` and `exec_notes` to
+`RunResult` (all `None` in equity mode).
+
+**Parity guarantee (backtest ↔ bot):** the bot compiles the exported
+`generate_signals` through the same AST sandbox, reads the signal off the last
+*closed* UTC candle (the live equivalent of the 1-bar execution lag), and skips
+sub-minimum orders with the same rule the backtest modelled.

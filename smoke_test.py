@@ -252,4 +252,154 @@ assert "ROBUSTNESS" in format_llm_report(
     quality=quality, split=split, sharpe_conf=psr, mc=mc,
 ), "report missing robustness section"
 assert len(improve_text) > 200, "improve prompt too short"
+
+# === CRYPTO EXPANSION =======================================================
+print("\n=== CRYPTO ===")
+from core.constants import (
+    CRYPTO_EXAMPLE_STRATEGIES,
+    CRYPTO_MIN_NOTIONAL_INR,
+    CryptoCostModel,
+)
+from core.benchmark import CRYPTO_BENCHMARKS
+from core.execution import ExecutionConfig, apply_execution
+from core.crypto_analytics import cost_drag
+
+# Synthetic 4h UTC crypto series (24x7, no weekend skips).
+crng = np.random.default_rng(11)
+cn = 4000
+cidx = pd.date_range("2021-06-01", periods=cn, freq="4h")  # tz-naive UTC
+cret = crng.normal(0.0003, 0.022, cn)
+cclose = 30000 * np.exp(np.cumsum(cret))
+copen = cclose * (1 + crng.normal(0, 0.001, cn))
+cdf = pd.DataFrame(
+    {
+        "open": copen,
+        "high": np.maximum(copen, cclose) * (1 + abs(crng.normal(0, 0.004, cn))),
+        "low": np.minimum(copen, cclose) * (1 - abs(crng.normal(0, 0.004, cn))),
+        "close": cclose,
+        "volume": crng.uniform(1, 500, cn),
+    },
+    index=cidx,
+)
+
+# (1) Equity invariance: a symmetric CostModel must produce IDENTICAL costs to
+#     the original single-rate turnover formula after the buy/sell split.
+eq_cm = CostModel()
+eq_res = run_backtest(cdf, positions.reindex(cdf.index).fillna(0.0)
+                      if len(positions) else pd.Series(0.0, index=cdf.index), cfg)
+held_chk = eq_res.positions
+turn_chk = held_chk.diff().abs()
+turn_chk.iloc[0] = abs(held_chk.iloc[0])
+ref_costs = turn_chk * cfg.cost_model.cost_rate()
+assert np.allclose(eq_res.costs.values, ref_costs.values, atol=1e-15), \
+    "equity cost split diverged from single-rate formula"
+print("  equity invariance: buy/sell split == single-rate formula  [ok]")
+
+# (2) TDS asymmetry: sell turnover costs exactly tds_rate more than buy turnover.
+ccm = CryptoCostModel()
+assert np.isclose(ccm.sell_cost_rate() - ccm.buy_cost_rate(), ccm.tds_rate()), \
+    "sell rate must exceed buy rate by exactly the TDS rate"
+tds_pos = pd.Series(0.0, index=cidx)
+tds_pos.iloc[10:30] = 1.0  # one buy, one sell
+tds_cfg = BacktestConfig(initial_capital=50000.0, cost_model=ccm)
+tds_res = run_backtest(cdf, tds_pos, tds_cfg)
+buy_bar = tds_res.buy_turnover[tds_res.buy_turnover > 0].index[0]
+sell_bar = tds_res.sell_turnover[tds_res.sell_turnover > 0].index[0]
+assert np.isclose(tds_res.costs.loc[buy_bar], ccm.fee_rate()), "buy cost wrong"
+assert np.isclose(tds_res.costs.loc[sell_bar], ccm.fee_rate() + ccm.tds_rate()), \
+    "sell cost must include TDS"
+print(f"  TDS asymmetry: buy {tds_res.costs.loc[buy_bar]:.4f} vs "
+      f"sell {tds_res.costs.loc[sell_bar]:.4f} (+{ccm.tds_rate():.4f} TDS)  [ok]")
+
+# (3) Full crypto pipeline on a bundled crypto example.
+clabel, cprompt, chint, ccode = CRYPTO_EXAMPLE_STRATEGIES[0]
+cspec = StrategySpec(
+    name=clabel, description=cprompt, rationale="bundled crypto example",
+    market_regime="trend", direction="long_only",
+    indicators_used=["ema"], code=ccode,
+)
+cbt_cfg = BacktestConfig(initial_capital=50000.0, execution_lag=1, cost_model=ccm)
+cexec = ExecutionConfig(enabled=True, min_notional=CRYPTO_MIN_NOTIONAL_INR,
+                        initial_capital=50000.0)
+crr = run_full(
+    cdf, cspec, cbt_cfg, benchmark_name="Buy & Hold (HODL)",
+    risk_free_rate=0.06, benchmarks=CRYPTO_BENCHMARKS, exec_cfg=cexec,
+    market="crypto",
+)
+print(f"  crypto run_full: ok={crr.ok} score {crr.verdict.score}/10 "
+      f"trades {crr.metrics.num_trades} CAGR {crr.metrics.cagr:+.1%}")
+
+# (4) Cost drag reconciles to the engine's total_costs to the rupee.
+cd = crr.cost_drag
+assert cd is not None, "cost_drag missing in crypto mode"
+assert np.isclose(cd.total_inr, crr.result.total_costs, atol=1e-6), \
+    "cost drag fees+slippage+tds must reconcile to total_costs"
+assert cd.tds_inr > 0, "TDS should be charged on a long-only strategy that exits"
+assert np.isclose(cd.fees_inr + cd.slippage_inr + cd.tds_inr, cd.total_inr), \
+    "cost components must sum to total"
+print(f"  cost drag: total INR {cd.total_inr:,.0f} = fees {cd.fees_inr:,.0f} + "
+      f"slip {cd.slippage_inr:,.0f} + TDS {cd.tds_inr:,.0f} "
+      f"(TDS {cd.tds_share_of_total:.0%})  [reconciles]")
+
+# (5) Crypto-only diagnostics present and well-formed.
+assert crr.regimes and len(crr.regimes) == 3, "expected bull/bear/chop regimes"
+assert crr.walk_fwd is not None and crr.walk_fwd.n_folds >= 2, "walk-forward missing"
+assert crr.timing is not None and len(crr.timing.rows) == 3, "timing missing"
+assert 0.0 <= crr.walk_fwd.pct_folds_profitable <= 1.0, "fold pct out of range"
+print(f"  regimes {[r.regime for r in crr.regimes]}, "
+      f"walk-forward {crr.walk_fwd.n_folds} folds "
+      f"({crr.walk_fwd.pct_folds_profitable:.0%} profitable), "
+      f"timing lags {[r['lag'] for r in crr.timing.rows]}  [ok]")
+
+# (6) Crypto annualization uses ~365 (24x7), not 252 — engine infers from data.
+assert crr.result.periods_per_year > 1500, \
+    f"4h crypto ppy should be ~2190, got {crr.result.periods_per_year:.0f}"
+print(f"  periods/year (4h, 24x7) = {crr.result.periods_per_year:.0f}  [~365*6]")
+
+# (7) Min-notional execution overlay skips sub-minimum rebalances.
+tiny = pd.Series(0.5, index=cidx)
+tiny.iloc[100:] = 0.5001  # micro rebalance, well below any sane min notional
+ex_big = ExecutionConfig(enabled=True, min_notional=1e9, initial_capital=50000.0)
+adj, exnotes = apply_execution(tiny, cdf, ex_big)
+assert (adj == adj.iloc[0]).all(), "huge min-notional should freeze all rebalances"
+assert exnotes, "execution should report skipped trades"
+print(f"  execution: {exnotes[0]}  [ok]")
+
+# (8) Crypto example strategies all compile/verify/run.
+crypto_examples_ok = True
+for _l, _p, _h, _c in CRYPTO_EXAMPLE_STRATEGIES:
+    try:
+        _fn = compile_strategy(_c)
+        _sp = StrategySpec(name=_l, description=_p, rationale="x",
+                           market_regime="n/a", direction="long_only",
+                           indicators_used=[], code=_c)
+        _pos, _chk = verify_strategy(_sp, _fn, cdf)
+        _r = run_backtest(cdf, _pos, cbt_cfg)
+        ok = not [c for c in _chk if c.status == "fail"] and _r.equity.notna().all()
+        crypto_examples_ok = crypto_examples_ok and ok
+        print(f"  [{'ok' if ok else 'FAIL'}] {_l}: trades {len(_r.trades)}")
+    except Exception as e:
+        crypto_examples_ok = False
+        print(f"  [FAIL] {_l}: {e}")
+assert crypto_examples_ok, "a crypto example failed"
+
+# (9) Bot config round-trips and the runtime reproduces the backtest's signal.
+from bot.config import BotConfig
+from bot.strategy_runtime import StrategyRuntime
+bc = BotConfig(strategy_name=cspec.name, strategy_code=cspec.code,
+               direction="long_only", pair="BTC/INR", pair_code="I-BTC_INR",
+               interval="4h", capital_inr=50000.0)
+bc2 = BotConfig.from_dict({"schema": 1, **__import__("json").loads(bc.to_json())})
+assert bc2.strategy_code == cspec.code, "bot config round-trip lost code"
+rtime = StrategyRuntime(cspec.code)
+live_sig = rtime.latest_signal(cdf)
+# The bot's latest signal must equal the strategy's target on the last bar.
+fn_pos = compile_strategy(cspec.code)(cdf)
+from core.strategy_generator import normalize_positions as _np
+expected_last = float(_np(fn_pos, cdf.index).iloc[-1])
+assert np.isclose(live_sig.target, expected_last), \
+    "bot runtime signal must match backtest target on the last bar (parity)"
+print(f"  bot parity: live signal {live_sig.target:.2f} == backtest "
+      f"target {expected_last:.2f}  [ok]")
+
 print("\nALL CHECKS PASSED")

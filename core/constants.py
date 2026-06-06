@@ -58,6 +58,18 @@ class CostModel:
         """Effective per-turnover cost as a fraction (what the engine multiplies)."""
         return self.effective_bps_per_turnover() / 1e4
 
+    def buy_cost_rate(self) -> float:
+        """Cost charged on one unit of *buy* turnover, as a fraction.
+
+        Equity costs are symmetric, so this equals `cost_rate()`. The engine
+        calls buy/sell rates separately; keeping them equal here makes the
+        equity backtest byte-for-byte identical to the single-rate version."""
+        return self.cost_rate()
+
+    def sell_cost_rate(self) -> float:
+        """Cost charged on one unit of *sell* turnover, as a fraction (== buy)."""
+        return self.cost_rate()
+
     def round_trip_pct(self) -> float:
         """Approx cost of a full entry+exit, as a percent of notional."""
         return 2.0 * self.effective_bps_per_turnover() / 100.0
@@ -77,6 +89,98 @@ class CostModel:
 
 
 @dataclass
+class CryptoCostModel:
+    """Per-trade crypto trading costs for Indian INR pairs (e.g. CoinDCX).
+
+    The single most important difference from equities is **TDS asymmetry**.
+    Under Indian VDA rules a flat 1% TDS is withheld on the *sale value* of
+    every crypto sell (the exit), and is **not** charged on buys. Treating it
+    as a symmetric per-side cost would misprice every entry and exit — so the
+    engine charges buy and sell turnover at separate rates, and only the sell
+    rate carries TDS.
+
+    All values are per side, in basis points of trade value (1 bps = 0.01%):
+      * `taker_fee_bps` / `maker_fee_bps` — exchange trading fee. CoinDCX's
+        standard spot fee is ~0.5% (50 bps); taker is the conservative default.
+      * `gst_pct` — 18% GST levied on the exchange fee (statutory in India).
+      * `slippage_bps` — modelled execution slippage per side.
+      * `tds_pct` — 1% TDS, applied to the proceeds of every SELL only.
+
+    Round trip cost = buy side (fee+GST+slippage) + sell side (fee+GST+slippage
+    +1% TDS). With the defaults that is ~2.5% per round trip — which is exactly
+    why crypto strategies must trade rarely to survive (the user's premise).
+    """
+
+    taker_fee_bps: float = 50.0       # CoinDCX standard taker (~0.5%)
+    maker_fee_bps: float = 50.0       # CoinDCX standard maker (~0.5%)
+    use_maker: bool = False           # taker is the safe/conservative default
+    gst_pct: float = 18.0             # GST on the exchange fee
+    slippage_bps: float = 15.0        # modelled slippage per side
+    tds_pct: float = 1.0              # 1% TDS on every sell's proceeds
+
+    # --- building blocks (all in bps unless noted) ---
+    def fee_bps(self) -> float:
+        """The exchange fee that applies, maker or taker, in bps."""
+        return self.maker_fee_bps if self.use_maker else self.taker_fee_bps
+
+    def gst_bps(self) -> float:
+        """GST charged on the exchange fee, in bps."""
+        return self.fee_bps() * self.gst_pct / 100.0
+
+    def per_side_bps(self) -> float:
+        """Symmetric per-side cost (fee + GST + slippage), in bps. Excludes TDS."""
+        return self.fee_bps() + self.gst_bps() + self.slippage_bps
+
+    def tds_bps(self) -> float:
+        """TDS as bps of trade value (1% = 100 bps). Sell side only."""
+        return self.tds_pct * 100.0
+
+    # --- rates the engine multiplies turnover by (fractions) ---
+    def fee_rate(self) -> float:
+        """Symmetric per-side rate (fee + GST + slippage) as a fraction."""
+        return self.per_side_bps() / 1e4
+
+    def tds_rate(self) -> float:
+        """TDS as a fraction of sell value (0.01 for 1%)."""
+        return self.tds_pct / 100.0
+
+    def buy_cost_rate(self) -> float:
+        """Cost on one unit of buy turnover: fee + GST + slippage (no TDS)."""
+        return self.fee_rate()
+
+    def sell_cost_rate(self) -> float:
+        """Cost on one unit of sell turnover: fee + GST + slippage + 1% TDS."""
+        return self.fee_rate() + self.tds_rate()
+
+    def cost_rate(self) -> float:
+        """Symmetric portion only (fee+GST+slippage), for display compatibility."""
+        return self.fee_rate()
+
+    # --- display helpers (mirror CostModel's interface) ---
+    def effective_bps_per_turnover(self) -> float:
+        """Average cost per unit of turnover over a round trip, in bps.
+
+        A round trip is one buy + one sell; TDS hits only the sell, so the
+        average per-turnover cost is per_side + half the TDS."""
+        return self.per_side_bps() + self.tds_bps() / 2.0
+
+    def round_trip_pct(self) -> float:
+        """Cost of a full entry+exit (buy then sell), as a percent of notional."""
+        return (self.buy_cost_rate() + self.sell_cost_rate()) * 100.0
+
+    def breakdown(self) -> dict[str, float]:
+        """Per-component bps, for transparent display. TDS is sell-side only."""
+        return {
+            "Exchange fee / side": self.fee_bps(),
+            "GST on fee / side": round(self.gst_bps(), 4),
+            "Slippage / side": self.slippage_bps,
+            "Per side (ex-TDS)": round(self.per_side_bps(), 4),
+            "TDS (sell only)": round(self.tds_bps(), 4),
+            "Round trip total": round(self.round_trip_pct() * 100.0, 4),
+        }
+
+
+@dataclass
 class EngineDefaults:
     initial_capital: float = 100_000.0
     execution_lag: int = 1            # bars between signal and fill (1 => no lookahead)
@@ -85,6 +189,17 @@ class EngineDefaults:
 
 
 DEFAULTS = EngineDefaults()
+
+# --- Crypto defaults --------------------------------------------------------
+# Small fixed start (the user's "play safe" premise). INR.
+CRYPTO_INITIAL_CAPITAL = 50_000.0
+# Risk-free rate for crypto Sharpe/Sortino. Crypto is most often judged vs 0,
+# but an INR cash rate is the honest opportunity cost; kept editable in the UI.
+CRYPTO_RISK_FREE_RATE = 0.06
+# CoinDCX min order value (INR). Trades whose INR notional falls below this
+# cannot be placed live, so the execution layer can drop them in the backtest.
+CRYPTO_MIN_NOTIONAL_INR = 200.0
+DEFAULT_CRYPTO_BENCHMARK = "Buy & Hold (HODL)"
 
 # Default benchmark the strategy is judged against. Keys map to
 # core.benchmark.BENCHMARKS.
@@ -155,6 +270,75 @@ EXAMPLE_STRATEGIES: list[tuple[str, str, str, str]] = [
     momentum = c.shift(21) / c.shift(252) - 1.0
     pos = pd.Series(0.0, index=df.index)
     pos[momentum > 0] = 1.0
+    return pos.fillna(0.0)''',
+    ),
+]
+
+
+# Crypto starters — all long-only (spot, no shorting), low-frequency, and built
+# for the 1% TDS reality: trade rarely, ride trends, sit out chop. Bar counts
+# are timeframe-agnostic (work on 1d, 4h or 1h). Surfaced when Market = Crypto.
+CRYPTO_EXAMPLE_STRATEGIES: list[tuple[str, str, str, str]] = [
+    (
+        "EMA 50/200 trend (crypto golden cross)",
+        "Go long BTC/ETH when the 50-period EMA is above the 200-period EMA "
+        "(established uptrend) and stay long until it crosses back below. "
+        "Long only, fully invested in the trade. A slow, low-turnover trend "
+        "filter — ideal under the 1% TDS, which punishes frequent exits.",
+        "1d or 4h OHLCV of BTC/INR or ETH/INR, 3+ years (CoinDCX).",
+        '''def generate_signals(df):
+    fast = ema(df['close'], 50)
+    slow = ema(df['close'], 200)
+    pos = pd.Series(0.0, index=df.index)
+    pos[fast > slow] = 1.0
+    return pos.fillna(0.0)''',
+    ),
+    (
+        "Donchian breakout + trend filter",
+        "Go long when close makes a new 55-period high (breakout) while above "
+        "the 200-period SMA (long-term uptrend); exit when close drops below "
+        "the 20-period low (trailing stop). Long only. Classic turtle-style "
+        "trend following — few, high-conviction trades.",
+        "1d or 4h OHLCV of BTC/INR or ETH/INR, 3+ years (CoinDCX).",
+        '''def generate_signals(df):
+    c = df['close']
+    upper = rolling_high(c, 55).shift(1)
+    lower = rolling_low(c, 20).shift(1)
+    uptrend = c > sma(c, 200)
+    enter = (c > upper) & uptrend
+    leave = c < lower
+    pos = pd.Series(np.nan, index=df.index)
+    pos[enter] = 1.0
+    pos[leave] = 0.0
+    return pos.ffill().fillna(0.0).clip(0.0, 1.0)''',
+    ),
+    (
+        "Absolute momentum (time-series)",
+        "Go long when price is above where it was 100 periods ago (positive "
+        "absolute momentum) AND above its 100-period SMA; otherwise sit in "
+        "cash. Long only. A simple, robust regime filter that keeps you out "
+        "of bear markets — where most crypto drawdowns happen.",
+        "1d or 4h OHLCV of BTC/INR or ETH/INR, 3+ years (CoinDCX).",
+        '''def generate_signals(df):
+    c = df['close']
+    mom = c / c.shift(100) - 1.0
+    trend = c > sma(c, 100)
+    pos = pd.Series(0.0, index=df.index)
+    pos[(mom > 0) & trend] = 1.0
+    return pos.fillna(0.0)''',
+    ),
+    (
+        "MACD trend ride (long only)",
+        "Go long when the MACD line is above its signal line AND price is "
+        "above the 200-period SMA; flat otherwise. Long only. Rides sustained "
+        "up-moves and steps aside in downtrends, with naturally low turnover.",
+        "4h or 1d OHLCV of BTC/INR or ETH/INR, 3+ years (CoinDCX).",
+        '''def generate_signals(df):
+    c = df['close']
+    macd_line, signal_line, _ = macd(c, 12, 26, 9)
+    uptrend = c > sma(c, 200)
+    pos = pd.Series(0.0, index=df.index)
+    pos[(macd_line > signal_line) & uptrend] = 1.0
     return pos.fillna(0.0)''',
     ),
 ]

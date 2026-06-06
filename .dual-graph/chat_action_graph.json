@@ -1,0 +1,82 @@
+{
+  "nodes": [
+    {
+      "id": "query:project overview code quality improvements architecture crypto backtester",
+      "type": "query",
+      "meta": {
+        "text": "project overview, code quality improvements, architecture, crypto backtester"
+      }
+    },
+    {
+      "id": "core\\crypto_analytics.py",
+      "type": "file"
+    },
+    {
+      "id": "core\\crypto_data.py",
+      "type": "file"
+    },
+    {
+      "id": "core\\analysis.py::quality_report",
+      "type": "file"
+    },
+    {
+      "id": "core\\constants.py::CryptoCostModel",
+      "type": "file"
+    },
+    {
+      "id": "core\\indicators.py",
+      "type": "file"
+    }
+  ],
+  "edges": [
+    {
+      "from": "query:project overview code quality improvements architecture crypto backtester",
+      "to": "core\\crypto_analytics.py",
+      "rel": "retrieved",
+      "ts": 1780749250
+    },
+    {
+      "from": "query:project overview code quality improvements architecture crypto backtester",
+      "to": "core\\crypto_data.py",
+      "rel": "retrieved",
+      "ts": 1780749250
+    },
+    {
+      "from": "query:project overview code quality improvements architecture crypto backtester",
+      "to": "core\\analysis.py::quality_report",
+      "rel": "retrieved",
+      "ts": 1780749250
+    },
+    {
+      "from": "query:project overview code quality improvements architecture crypto backtester",
+      "to": "core\\constants.py::CryptoCostModel",
+      "rel": "retrieved",
+      "ts": 1780749250
+    },
+    {
+      "from": "query:project overview code quality improvements architecture crypto backtester",
+      "to": "core\\indicators.py",
+      "rel": "retrieved",
+      "ts": 1780749250
+    }
+  ],
+  "files": {},
+  "actions": [
+    {
+      "ts": 1780749250,
+      "kind": "retrieve",
+      "payload": {
+        "kind": "retrieve",
+        "query": "project overview, code quality improvements, architecture, crypto backtester"
+      }
+    },
+    {
+      "ts": 1780749250,
+      "kind": "continue_retrieve",
+      "payload": {
+        "kind": "continue_retrieve",
+        "query": "project overview, code quality improvements, architecture, crypto backtester"
+      }
+    }
+  ]
+}
