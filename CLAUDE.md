@@ -5,7 +5,9 @@ This project uses a local dual-graph MCP server for efficient context retrieval.
 
 ## MANDATORY: Adaptive graph_continue rule
 
-**Call `graph_continue` ONLY when you do NOT already know the relevant files.**
+**Call `graph_continue` ONLY when you
+
+ do NOT already know the relevant files.**
 
 ### Call `graph_continue` when:
 - This is the first message of a new task / conversation

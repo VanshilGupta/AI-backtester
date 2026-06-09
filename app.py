@@ -18,16 +18,26 @@ from core.benchmark import BENCHMARKS, CRYPTO_BENCHMARKS
 from core.constants import (
     CRYPTO_EXAMPLE_STRATEGIES,
     CRYPTO_INITIAL_CAPITAL,
+    CRYPTO_INITIAL_CAPITAL_USDT,
     CRYPTO_MIN_NOTIONAL_INR,
+    CRYPTO_MIN_NOTIONAL_USDT,
     CRYPTO_RISK_FREE_RATE,
+    CRYPTO_VENUE_BINANCE,
+    CRYPTO_VENUES,
     DEFAULT_BENCHMARK,
     DEFAULT_CRYPTO_BENCHMARK,
+    DEFAULT_CRYPTO_VENUE,
     DEFAULTS,
     EXAMPLE_STRATEGIES,
     CostModel,
     CryptoCostModel,
 )
-from core.crypto_data import COINDCX_PAIRS, fetch_crypto_ohlcv
+from core.crypto_data import (
+    BINANCE_PAIRS,
+    COINDCX_PAIRS,
+    fetch_binance_ohlcv,
+    fetch_crypto_ohlcv,
+)
 from core.data import fetch_ohlcv, load_ohlcv
 from core.engine import BacktestConfig
 from core.evaluator import attach_llm_assessment
@@ -343,12 +353,25 @@ with st.sidebar:
     st.header("Settings")
     market = st.radio(
         "Market",
-        ["Equity (NSE / US)", "Crypto (CoinDCX, INR)"],
+        ["Equity (NSE / US)", "Crypto"],
         help="Equity uses Yahoo Finance data and the Indian-equity cost model. "
-        "Crypto uses CoinDCX INR candles, a TDS-aware cost model (1% on every "
-        "sell), 24x7/UTC handling and intraday timeframes.",
+        "Crypto adds a TDS-aware cost model, 24x7/UTC handling and intraday "
+        "timeframes, with a choice of venue (CoinDCX INR or Binance USDT).",
     )
     is_crypto = market.startswith("Crypto")
+    venue = DEFAULT_CRYPTO_VENUE
+    if is_crypto:
+        venue = st.radio(
+            "Crypto venue", CRYPTO_VENUES,
+            help="CoinDCX (INR): Indian exchange — 0.5% fee + 18% GST + 1% TDS "
+            "withheld on every sell; the tax/compliance route. Binance (USDT): "
+            "global exchange — 0.1% fee (0.075% with BNB), no GST, far deeper "
+            "history; the 1% TDS is still legally owed but not withheld.",
+            horizontal=True,
+        )
+    is_binance = is_crypto and venue == CRYPTO_VENUE_BINANCE
+    quote_ccy = "USDT" if is_binance else "INR"
+    ccy = "$" if is_binance else "₹"
     provider = st.selectbox(
         "Provider",
         list(PROVIDER_MODELS.keys()),
@@ -374,10 +397,15 @@ with st.sidebar:
         "(ANTHROPIC_API_KEY, or GEMINI_API_KEY / GOOGLE_API_KEY).",
     )
     st.divider()
-    _cap_default = CRYPTO_INITIAL_CAPITAL if is_crypto else DEFAULTS.initial_capital
+    if is_binance:
+        _cap_default, _cap_min, _cap_step = CRYPTO_INITIAL_CAPITAL_USDT, 50.0, 50.0
+    elif is_crypto:
+        _cap_default, _cap_min, _cap_step = CRYPTO_INITIAL_CAPITAL, 1000.0, 1000.0
+    else:
+        _cap_default, _cap_min, _cap_step = DEFAULTS.initial_capital, 1000.0, 1000.0
     capital = st.number_input(
-        "Initial capital" + (" (₹)" if is_crypto else ""), min_value=1000.0,
-        value=float(_cap_default), step=1000.0,
+        "Initial capital" + (f" ({ccy})" if is_crypto else ""),
+        min_value=_cap_min, value=float(_cap_default), step=_cap_step,
         help="Crypto: start small and scale on proven performance."
         if is_crypto else None,
     )
@@ -408,48 +436,82 @@ with st.sidebar:
 
     st.divider()
     if is_crypto:
-        st.subheader("Crypto charges")
-        st.caption(
-            "Defaults ≈ CoinDCX. The 1% TDS is charged on **every sell** — this "
-            "is the single biggest reason to trade rarely."
-        )
-        cd = CryptoCostModel()
+        st.subheader(f"Crypto charges · {venue}")
+        if is_binance:
+            st.caption(
+                "Defaults ≈ Binance spot. 0.1% fee per side (0.075% with BNB), "
+                "**no** Indian GST on the fee. The 1% TDS is not withheld by "
+                "Binance but is still legally owed by an Indian resident — kept "
+                "on by default; set it to 0 to model the exchange-only cost."
+            )
+            cd = CryptoCostModel.binance()
+        else:
+            st.caption(
+                "Defaults ≈ CoinDCX. The 1% TDS is charged on **every sell** — "
+                "this is the single biggest reason to trade rarely."
+            )
+            cd = CryptoCostModel.coindcx()
         _use_maker = st.toggle(
             "Assume maker fills (else taker)", value=cd.use_maker,
             help="Taker is the conservative default. Maker only if your orders "
             "rest on the book.",
         )
+        _bnb = False
+        if is_binance:
+            _bnb = st.toggle(
+                "Pay fees in BNB (25% discount)", value=False,
+                help="Binance discounts spot trading fees 25% when paid in BNB "
+                "(0.10% → 0.075% per side).",
+            )
         cost_model = CryptoCostModel(
             taker_fee_bps=st.number_input(
                 "Taker fee (bps)", 0.0, value=cd.taker_fee_bps, step=1.0,
-                help="CoinDCX standard ≈ 50 bps (0.5%).",
+                help="Binance standard ≈ 10 bps (0.1%)." if is_binance
+                else "CoinDCX standard ≈ 50 bps (0.5%).",
             ),
             maker_fee_bps=st.number_input(
                 "Maker fee (bps)", 0.0, value=cd.maker_fee_bps, step=1.0,
             ),
             use_maker=_use_maker,
-            gst_pct=st.number_input("GST % (on fee)", 0.0, value=cd.gst_pct, step=1.0),
+            fee_discount_pct=25.0 if _bnb else 0.0,
+            gst_pct=st.number_input(
+                "GST % (on fee)", 0.0, value=cd.gst_pct, step=1.0,
+                help="18% on CoinDCX; Binance does not levy Indian GST (0).",
+            ),
             slippage_bps=st.number_input(
                 "Slippage (bps/side)", 0.0, value=cd.slippage_bps, step=1.0,
+                help="Tighter on Binance USDT books (deeper liquidity)."
+                if is_binance else None,
             ),
             tds_pct=st.number_input(
                 "TDS % (on every sell)", 0.0, value=cd.tds_pct, step=0.1,
                 format="%.2f",
-                help="Indian VDA TDS. 1% withheld on the sale value of every "
-                "exit. Charged on sells only.",
+                help="Indian VDA TDS, 1% of every sell. On CoinDCX it is "
+                "withheld automatically; on Binance it is not withheld but you "
+                "remain liable — set 0 to model the exchange-only cost."
+                if is_binance else "Indian VDA TDS. 1% withheld on the sale "
+                "value of every exit. Charged on sells only.",
             ),
+            venue="Binance" if is_binance else "CoinDCX",
+            quote_ccy=quote_ccy,
         )
+        _disc = (f" (after −{cost_model.fee_discount_pct:.0f}% BNB)"
+                 if cost_model.fee_discount_pct else "")
         st.info(
-            f"Per side (ex-TDS) **{cost_model.per_side_bps():.1f} bps** · "
-            f"TDS on sell **{cost_model.tds_bps():.0f} bps** → "
-            f"round trip ≈ **{cost_model.round_trip_pct():.3f}%** of notional."
+            f"Fee/side **{cost_model.fee_bps():.2f} bps**{_disc} · per side "
+            f"ex-TDS **{cost_model.per_side_bps():.1f} bps** · TDS on sell "
+            f"**{cost_model.tds_bps():.0f} bps** → round trip ≈ "
+            f"**{cost_model.round_trip_pct():.3f}%** of notional."
         )
         st.subheader("Execution realism")
+        _min_def = (CRYPTO_MIN_NOTIONAL_USDT if is_binance
+                    else CRYPTO_MIN_NOTIONAL_INR)
         min_notional = st.number_input(
-            "Min order notional (₹)", 0.0, value=float(CRYPTO_MIN_NOTIONAL_INR),
-            step=50.0,
-            help="Trades whose INR value is below this can't be placed live, so "
-            "the backtest skips them too (matches the bot).",
+            f"Min order notional ({ccy})", 0.0, value=float(_min_def),
+            step=1.0 if is_binance else 50.0,
+            help="Trades whose value is below this can't be placed live, so the "
+            "backtest skips them too (matches the bot). Binance spot floor ≈ 10 "
+            "USDT; CoinDCX ≈ ₹200.",
         )
         exec_cfg = ExecutionConfig(
             enabled=min_notional > 0, min_notional=min_notional,
@@ -518,8 +580,9 @@ with st.sidebar:
 st.markdown("#### 1 · Data")
 data_args: dict = {}
 if is_crypto:
+    _venue_label = "Binance" if is_binance else "CoinDCX"
     src = st.radio(
-        "Data source", ["Fetch from CoinDCX", "Upload CSV"],
+        "Data source", [f"Fetch from {_venue_label}", "Upload CSV"],
         horizontal=True, label_visibility="collapsed",
     )
     if src == "Upload CSV":
@@ -528,18 +591,24 @@ if is_crypto:
         )
         data_args = {"mode": "csv", "uploaded": uploaded}
     else:
+        _pairs = list(BINANCE_PAIRS.keys()) if is_binance else ["BTC/INR", "ETH/INR"]
         c = st.columns([1.2, 1, 1, 1])
-        pair = c[0].selectbox("Pair", list(COINDCX_PAIRS.keys()), index=0)
+        pair = c[0].selectbox("Pair", _pairs, index=0)
         cinterval = c[1].selectbox(
             "Interval", ["1d", "4h", "1h", "2h", "6h", "8h", "1w"], index=0,
             help="Low frequency (1d / 4h) suits the 1% TDS — fewer, bigger moves.",
         )
+        _days_back = 365 * (5 if is_binance else 3)
         cstart = c[2].date_input(
-            "Start", value=dt.date.today() - dt.timedelta(days=365 * 3),
+            "Start", value=dt.date.today() - dt.timedelta(days=_days_back),
             key="cstart",
         )
         cend = c[3].date_input("End", value=dt.date.today(), key="cend")
         st.caption(
+            "Candles pulled from Binance (public klines) and cached locally "
+            "(UTC, 24×7). Binance serves full listing history, so deep "
+            "backtests work immediately; gaps are reported, never fabricated."
+            if is_binance else
             "Candles pulled from CoinDCX and cached locally (UTC, 24×7). INR "
             "pairs may have limited early history; gaps are reported, never "
             "fabricated."
@@ -547,6 +616,7 @@ if is_crypto:
         data_args = {
             "mode": "crypto", "pair": pair, "interval": cinterval,
             "start": cstart, "end": cend,
+            "venue": "binance" if is_binance else "coindcx",
         }
 else:
     src = st.radio(
@@ -676,10 +746,14 @@ if run:
             df = load_ohlcv(data_args["uploaded"])
             source_desc = f"Uploaded CSV · {data_args['uploaded'].name}"
         elif data_args["mode"] == "crypto":
+            _v = data_args.get("venue", "coindcx")
+            _fetch = fetch_binance_ohlcv if _v == "binance" else fetch_crypto_ohlcv
+            _vlabel = "Binance" if _v == "binance" else "CoinDCX"
             with st.spinner(
-                f"Fetching {data_args['pair']} {data_args['interval']} from CoinDCX…"
+                f"Fetching {data_args['pair']} {data_args['interval']} "
+                f"from {_vlabel}…"
             ):
-                fr = fetch_crypto_ohlcv(
+                fr = _fetch(
                     data_args["pair"], interval=data_args["interval"],
                     start=data_args["start"], end=data_args["end"],
                 )
@@ -733,14 +807,23 @@ if run:
             "dd_breaker": overlay_cfg.dd_limit if overlay_cfg.dd_breaker_enabled else None,
         },
     }
+    if is_crypto:
+        settings["venue"] = "binance" if is_binance else "coindcx"
+        settings["quote_ccy"] = quote_ccy
+        settings["ccy"] = ccy
     if is_crypto and data_args["mode"] == "crypto":
         settings["pair"] = data_args["pair"]
-        settings["pair_code"] = COINDCX_PAIRS.get(data_args["pair"], data_args["pair"])
+        _pair_map = BINANCE_PAIRS if is_binance else COINDCX_PAIRS
+        settings["pair_code"] = _pair_map.get(data_args["pair"], data_args["pair"])
         settings["interval"] = data_args["interval"]
+    elif is_crypto and is_binance:
+        settings["pair"], settings["pair_code"], settings["interval"] = (
+            "BTC/USDT", "BTCUSDT", "4h"
+        )
     elif is_crypto:
-        settings["pair"] = "BTC/INR"
-        settings["pair_code"] = "I-BTC_INR"
-        settings["interval"] = "4h"
+        settings["pair"], settings["pair_code"], settings["interval"] = (
+            "BTC/INR", "I-BTC_INR", "4h"
+        )
     try:
         if use_ai:
             with st.spinner(f"{provider} is designing the strategy…"):
@@ -801,6 +884,7 @@ if "result" in st.session_state:
     m_table, dd_table, quality = rr.monthly_table, rr.dd_table, rr.quality
     split, sharpe_conf, mc = rr.split, rr.sharpe_conf, rr.mc
     rf_used, data_checks, strat_checks = R["rf_used"], R["data_checks"], rr.strat_checks
+    _ccy = R["settings"].get("ccy", "₹")  # ₹ for CoinDCX/INR, $ for Binance/USDT
 
     st.divider()
     _f = R["fetched_at"].strftime("%Y-%m-%d %H:%M:%S")
@@ -1140,15 +1224,17 @@ if "result" in st.session_state:
                 "trades often almost always loses to simply holding."
             )
             cc1 = st.columns(4)
-            cc1[0].metric("Total costs", f"₹{cd.total_inr:,.0f}",
-                          help="Fees + GST + slippage + TDS, in rupees. "
-                          "Reconciles exactly to the engine's cost total.")
-            cc1[1].metric("of which TDS", f"₹{cd.tds_inr:,.0f}",
+            cc1[0].metric("Total costs", f"{_ccy}{cd.total_inr:,.0f}",
+                          help="Fees + GST + slippage + TDS, in the quote "
+                          "currency. Reconciles exactly to the engine's cost "
+                          "total.")
+            cc1[1].metric("of which TDS", f"{_ccy}{cd.tds_inr:,.0f}",
                           delta=f"{cd.tds_share_of_total:.0%} of costs",
                           delta_color="off",
-                          help="1% withheld on every sell's proceeds.")
-            cc1[2].metric("Fees + GST", f"₹{cd.fees_inr:,.0f}")
-            cc1[3].metric("Slippage", f"₹{cd.slippage_inr:,.0f}")
+                          help="1% on every sell's proceeds (withheld on "
+                          "CoinDCX; self-deposited on Binance).")
+            cc1[2].metric("Fees + GST", f"{_ccy}{cd.fees_inr:,.0f}")
+            cc1[3].metric("Slippage", f"{_ccy}{cd.slippage_inr:,.0f}")
             cc2 = st.columns(4)
             cc2[0].metric("Cost / capital", f"{cd.cost_pct_of_capital:.1%}",
                           help="Total costs as a share of starting capital.")
@@ -1161,11 +1247,11 @@ if "result" in st.session_state:
                           "loss.")
             cc2[2].metric("Round-trip cost", f"{cd.round_trip_pct:.2f}%",
                           help="Modelled cost of one full buy+sell.")
-            cc2[3].metric("Cost / trade", f"₹{cd.cost_per_trade_inr:,.0f}")
+            cc2[3].metric("Cost / trade", f"{_ccy}{cd.cost_per_trade_inr:,.0f}")
             st.caption(
-                f"Gross PnL ₹{cd.gross_pnl_inr:,.0f} → after costs "
-                f"₹{cd.net_pnl_inr:,.0f}. "
-                + ("Costs reconcile to the engine total to the rupee."
+                f"Gross PnL {_ccy}{cd.gross_pnl_inr:,.0f} → after costs "
+                f"{_ccy}{cd.net_pnl_inr:,.0f}. "
+                + ("Costs reconcile to the engine total exactly."
                    if abs(cd.total_inr - result.total_costs) < 1.0 else "")
             )
             if rr.exec_notes:
@@ -1240,33 +1326,41 @@ if "result" in st.session_state:
                 )
 
     if rr.market == "crypto":
+        _st = R["settings"]
+        _is_binance_run = _st.get("venue") == "binance"
+        _venue_name = "Binance" if _is_binance_run else "CoinDCX"
         with st.expander("📦 Export to bot — run this strategy live / paper 24×7"):
             st.caption(
-                "Download a config the bot reads to trade this exact strategy "
-                "on CoinDCX (paper by default). The bot uses the same code, the "
-                "same min-notional rule, and the same TDS-aware sizing. See "
-                "bot/README.md."
+                f"Download a config the bot reads to trade this exact strategy "
+                f"on {_venue_name} (paper by default). The bot uses the same "
+                f"code, the same min-notional rule, and the same TDS-aware "
+                f"sizing. See bot/README.md."
             )
             _cm = R["cfg"].cost_model
-            _st = R["settings"]
+            _def_min = 10.0 if _is_binance_run else 200.0
             bot_payload = {
                 "schema": 1,
                 "created": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "strategy_name": spec.name,
                 "strategy_code": spec.code,
                 "direction": spec.direction,
-                "pair": _st.get("pair", "BTC/INR"),
-                "pair_code": _st.get("pair_code", "I-BTC_INR"),
+                "venue": _venue_name,
+                "quote_ccy": _st.get("quote_ccy", "INR"),
+                "pair": _st.get("pair", "BTC/USDT" if _is_binance_run else "BTC/INR"),
+                "pair_code": _st.get(
+                    "pair_code", "BTCUSDT" if _is_binance_run else "I-BTC_INR"
+                ),
                 "interval": _st.get("interval", "4h"),
                 "capital_inr": float(R["cfg"].initial_capital),
                 "min_notional_inr": float(
-                    R["settings"].get("min_notional") or 200.0
+                    R["settings"].get("min_notional") or _def_min
                 ),
                 "warmup_bars": 400,
                 "max_position_fraction": 1.0,
                 "taker_fee_bps": getattr(_cm, "taker_fee_bps", 50.0),
                 "maker_fee_bps": getattr(_cm, "maker_fee_bps", 50.0),
                 "use_maker": getattr(_cm, "use_maker", False),
+                "fee_discount_pct": getattr(_cm, "fee_discount_pct", 0.0),
                 "gst_pct": getattr(_cm, "gst_pct", 18.0),
                 "slippage_bps": getattr(_cm, "slippage_bps", 15.0),
                 "tds_pct": getattr(_cm, "tds_pct", 1.0),

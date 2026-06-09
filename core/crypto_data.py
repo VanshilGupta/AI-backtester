@@ -49,6 +49,15 @@ COINDCX_PAIRS: dict[str, str] = {
     "ETH/USDT": "B-ETH_USDT",
 }
 
+# Friendly name -> Binance spot symbol. Binance settles in USDT (no INR spot),
+# so the direct-Binance route trades the USDT pairs. These books are the deepest
+# in crypto and the public klines API serves the full listing history (years),
+# unlike CoinDCX's ~1000-bar cap.
+BINANCE_PAIRS: dict[str, str] = {
+    "BTC/USDT": "BTCUSDT",
+    "ETH/USDT": "ETHUSDT",
+}
+
 # CoinDCX candle intervals we expose. The platform focuses on 1h / 4h / 1d.
 SUPPORTED_INTERVALS: list[str] = ["1h", "2h", "4h", "6h", "8h", "1d", "3d", "1w"]
 
@@ -245,6 +254,13 @@ def fetch_crypto_ohlcv(
     Pulls from the local cache first (if enabled), fetches whatever is missing
     from CoinDCX, merges, dedupes, sorts, and reports gaps. The returned frame
     is the canonical clean shape (tz-naive UTC index, float OHLCV).
+
+    `force_refresh` re-pulls the live tail and lets the freshly-fetched bars
+    overwrite any overlapping cached bars on merge; it does **not** discard the
+    accumulated deep history (that cache is the only long-history record, since
+    CoinDCX serves just ~1000 bars per call). If the network is unreachable but
+    a cache exists, the cached bars are served with a note instead of raising —
+    delivering the offline-friendly behaviour described in the module docstring.
     """
     if interval not in SUPPORTED_INTERVALS:
         raise ValueError(
@@ -255,17 +271,32 @@ def fetch_crypto_ohlcv(
     start_ms, end_ms = _to_ms(start), _to_ms(end)
     notes: list[str] = []
 
-    cached = pd.DataFrame()
-    if use_cache and not force_refresh:
-        cached = _load_cache(pair_code, interval)
-
+    # Always load whatever history is already on disk. `force_refresh` re-pulls
+    # the live tail (fresh bars win on dedup below), but must NOT throw away the
+    # accumulated deep history - that cache IS the long-history record, since
+    # CoinDCX's public endpoint serves only ~1000 bars per call.
+    cached = _load_cache(pair_code, interval) if use_cache else pd.DataFrame()
     cache_rows = len(cached)
 
     # Paginate backward from `end` to `start` (CoinDCX caps each call at ~1000
     # candles). Merged with any cache, this builds deep history for long
-    # backtests.
-    fresh = _fetch_history(pair_code, interval, start_ms, end_ms)
-    fetched_rows = len(fresh)
+    # backtests. A network failure is tolerated when we already hold cache that
+    # can satisfy the request: fall back to the cached bars (with a note) rather
+    # than crashing - this is the "offline-friendly" promise above.
+    fresh = pd.DataFrame(
+        columns=["date", "open", "high", "low", "close", "volume"]
+    )
+    fetched_rows = 0
+    try:
+        fresh = _fetch_history(pair_code, interval, start_ms, end_ms)
+        fetched_rows = len(fresh)
+    except ValueError as exc:
+        if cached.empty:
+            raise
+        notes.append(
+            f"Network fetch failed ({exc}); served entirely from the local "
+            f"cache ({cache_rows} bar(s)). Re-run online to add the latest bars."
+        )
 
     combined = pd.concat([cached, fresh], ignore_index=True)
     if combined.empty:
@@ -332,6 +363,216 @@ def fetch_crypto_ohlcv(
     return CryptoFetchResult(
         df=df,
         pair_code=pair_code,
+        interval=interval,
+        source=source,
+        rows=len(df),
+        span=(df.index[0], df.index[-1]),
+        expected_bars=expected_n,
+        missing_bars=missing,
+        from_cache=served_from_cache,
+        fetched=fetched_rows,
+        notes=notes,
+    )
+
+
+# ============================================================================
+# Binance route — direct USDT-pair candles from the public klines API.
+# ============================================================================
+# Two public hosts. `data-api.binance.vision` is Binance's market-data-only
+# mirror (no auth, broadly reachable, CORS-friendly); `api.binance.com` is the
+# fallback. Both serve the same /api/v3/klines endpoint, which (unlike CoinDCX)
+# honours startTime/endTime, so we can page *forward* through the full listing
+# history of a pair.
+_BINANCE_KLINES_HOSTS = [
+    "https://data-api.binance.vision/api/v3/klines",
+    "https://api.binance.com/api/v3/klines",
+]
+# Binance klines `limit` cap per request.
+_BINANCE_PAGE_LIMIT = 1000
+
+
+def resolve_binance_pair(pair: str) -> str:
+    """Map a friendly name (BTC/USDT) to a Binance symbol (BTCUSDT), or pass a
+    raw symbol through unchanged (so power users can supply e.g. 'SOLUSDT')."""
+    p = pair.strip()
+    if p in BINANCE_PAIRS:
+        return BINANCE_PAIRS[p]
+    key = p.upper().replace("-", "/")
+    if key in BINANCE_PAIRS:
+        return BINANCE_PAIRS[key]
+    return p.upper().replace("/", "").replace("-", "")
+
+
+def _binance_to_frame(rows: list) -> pd.DataFrame:
+    """Binance returns a list of arrays:
+    [openTime, open, high, low, close, volume, closeTime, ...]."""
+    cols = ["date", "open", "high", "low", "close", "volume"]
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    raw = pd.DataFrame(rows).iloc[:, :6]
+    raw.columns = ["open_time", "open", "high", "low", "close", "volume"]
+    # Bar timestamp = candle OPEN time, in UTC, stored tz-naive (equity parity).
+    raw["date"] = pd.to_datetime(
+        raw["open_time"], unit="ms", utc=True
+    ).dt.tz_localize(None)
+    for col in ("open", "high", "low", "close", "volume"):
+        raw[col] = pd.to_numeric(raw[col], errors="coerce")
+    return raw[cols]
+
+
+def _fetch_binance_window(symbol: str, interval: str,
+                          start_ms: int | None, end_ms: int | None,
+                          limit: int = _BINANCE_PAGE_LIMIT) -> pd.DataFrame:
+    params = f"symbol={symbol}&interval={interval}&limit={limit}"
+    if start_ms is not None:
+        params += f"&startTime={start_ms}"
+    if end_ms is not None:
+        params += f"&endTime={end_ms}"
+    last_exc: Exception | None = None
+    for host in _BINANCE_KLINES_HOSTS:
+        try:
+            data = _http_get_json(f"{host}?{params}")
+        except ValueError as exc:
+            last_exc = exc
+            continue
+        if isinstance(data, dict):  # Binance error: {"code":..,"msg":..}
+            raise ValueError(
+                f"Binance returned an error for symbol '{symbol}', interval "
+                f"'{interval}': {data.get('msg', data)}. Check the symbol "
+                f"(USDT pairs look like 'BTCUSDT') and interval."
+            )
+        return _binance_to_frame(data)
+    raise ValueError(
+        f"Binance request failed for '{symbol}' {interval} on all hosts: "
+        f"{last_exc}"
+    )
+
+
+def _fetch_binance_history(symbol: str, interval: str,
+                           start_ms: int | None, end_ms: int | None) -> pd.DataFrame:
+    """Page forward from `start` to `end` (Binance honours startTime/endTime).
+
+    With no `start` we fetch only the most recent page (e.g. the bot's warmup
+    window). With a `start` we walk forward 1000 bars at a time until we reach
+    `end`/now or the endpoint stops returning new bars — building deep history
+    in a single call chain (no reliance on the cache to accumulate it)."""
+    step_ms = _INTERVAL_MINUTES.get(interval, 60) * 60_000
+    now_ms = int(time.time() * 1000)
+    hard_end = end_ms if end_ms is not None else now_ms
+    if start_ms is None:
+        return _fetch_binance_window(symbol, interval, None, end_ms)
+
+    pages: list[pd.DataFrame] = []
+    cursor = start_ms
+    prev_last = None
+    for _ in range(_MAX_PAGES):
+        frame = _fetch_binance_window(symbol, interval, cursor, hard_end)
+        if frame.empty:
+            break
+        pages.append(frame)
+        last_ms = int(pd.Timestamp(frame["date"].max()).timestamp() * 1000)
+        if prev_last is not None and last_ms <= prev_last:
+            break                       # no forward progress -> stop
+        prev_last = last_ms
+        if len(frame) < _BINANCE_PAGE_LIMIT:
+            break                       # short page -> reached the latest bar
+        nxt = last_ms + step_ms
+        if nxt > hard_end:
+            break
+        cursor = nxt
+    if not pages:
+        return pd.DataFrame(
+            columns=["date", "open", "high", "low", "close", "volume"]
+        )
+    return pd.concat(pages, ignore_index=True)
+
+
+def fetch_binance_ohlcv(
+    pair: str,
+    interval: str = "1d",
+    start: str | date | None = None,
+    end: str | date | None = None,
+    *,
+    use_cache: bool = True,
+    force_refresh: bool = False,
+) -> CryptoFetchResult:
+    """Fetch OHLCV for a Binance USDT `pair` over [start, end] at `interval`.
+
+    Mirrors `fetch_crypto_ohlcv` (cache-first, gap reporting, offline fallback,
+    canonical tz-naive UTC frame) but sources candles from Binance's public
+    klines API. Because Binance serves full listing history, deep backtests work
+    immediately — no need to grow the cache over many runs."""
+    if interval not in SUPPORTED_INTERVALS:
+        raise ValueError(
+            f"Unsupported interval '{interval}'. Use one of: "
+            f"{', '.join(SUPPORTED_INTERVALS)}."
+        )
+    symbol = resolve_binance_pair(pair)
+    cache_code = f"BINANCE_{symbol}"
+    start_ms, end_ms = _to_ms(start), _to_ms(end)
+    notes: list[str] = []
+
+    cached = _load_cache(cache_code, interval) if use_cache else pd.DataFrame()
+    cache_rows = len(cached)
+
+    fresh = pd.DataFrame(
+        columns=["date", "open", "high", "low", "close", "volume"]
+    )
+    fetched_rows = 0
+    try:
+        fresh = _fetch_binance_history(symbol, interval, start_ms, end_ms)
+        fetched_rows = len(fresh)
+    except ValueError as exc:
+        if cached.empty:
+            raise
+        notes.append(
+            f"Network fetch failed ({exc}); served entirely from the local "
+            f"cache ({cache_rows} bar(s)). Re-run online to add the latest bars."
+        )
+
+    combined = pd.concat([cached, fresh], ignore_index=True)
+    if combined.empty:
+        raise ValueError(
+            f"No candles returned for '{pair}' ({symbol}) at {interval} from "
+            f"Binance. Check the symbol and interval."
+        )
+
+    combined["date"] = pd.to_datetime(combined["date"], errors="coerce")
+    combined = (
+        combined.dropna(subset=["date"])
+        .sort_values("date")
+        .drop_duplicates(subset="date", keep="last")
+        .reset_index(drop=True)
+    )
+
+    if use_cache:
+        _save_cache(cache_code, interval, combined)
+
+    win = combined.copy()
+    if start is not None:
+        win = win[win["date"] >= pd.Timestamp(start_ms, unit="ms")]
+    if end is not None:
+        win = win[win["date"] <= pd.Timestamp(end_ms, unit="ms")]
+
+    df = _finalise(win)
+
+    expected_n, missing = _count_gaps(df.index, interval)
+    if missing > 0:
+        pct = missing / max(expected_n, 1)
+        notes.append(
+            f"{missing} missing bar(s) ({pct:.2%}) vs the expected {interval} "
+            f"UTC grid - exchange outage or thin early history. Prices are NOT "
+            f"fabricated; metrics use only the bars that exist."
+        )
+
+    served_from_cache = max(0, len(df) - fetched_rows) if cache_rows else 0
+    source = (
+        f"Binance · {pair} ({symbol}) · {interval} · "
+        f"{df.index[0]} -> {df.index[-1]} UTC"
+    )
+    return CryptoFetchResult(
+        df=df,
+        pair_code=symbol,
         interval=interval,
         source=source,
         rows=len(df),

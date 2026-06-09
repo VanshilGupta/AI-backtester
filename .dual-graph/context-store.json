@@ -1,1 +1,203 @@
-[]
+[
+  {
+    "id": "mem:1780752549245",
+    "kind": "decision",
+    "content": "force_refresh now preserves cached deep history instead of wiping it",
+    "tags": [
+      "crypto",
+      "data",
+      "cache"
+    ],
+    "files": [
+      "core/crypto_data.py"
+    ],
+    "file_path": "core/crypto_data.py",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06",
+    "created_epoch": 1780684200,
+    "updated_at": "2026-06-06",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {}
+  },
+  {
+    "id": "mem:1780752549245",
+    "kind": "decision",
+    "content": "crypto fetch falls back to local cache on network failure instead of crashing",
+    "tags": [
+      "crypto",
+      "data",
+      "offline"
+    ],
+    "files": [
+      "core/crypto_data.py"
+    ],
+    "file_path": "core/crypto_data.py",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06",
+    "created_epoch": 1780684200,
+    "updated_at": "2026-06-06",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {}
+  },
+  {
+    "id": "mem:1780752549245",
+    "kind": "fact",
+    "content": "smoke_test section 10 covers crypto cache offline + force_refresh, network-free via monkeypatch",
+    "tags": [
+      "crypto",
+      "test"
+    ],
+    "files": [
+      "smoke_test.py"
+    ],
+    "file_path": "smoke_test.py",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06",
+    "created_epoch": 1780684200,
+    "updated_at": "2026-06-06",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {}
+  },
+  {
+    "id": "mem:1780752549268",
+    "kind": "edit_observation",
+    "content": "Edited during active session",
+    "tags": [
+      "fixed",
+      "two",
+      "crypto",
+      "data",
+      "layer",
+      "bugs",
+      "fetch_crypto_ohlcv",
+      "force_refresh"
+    ],
+    "files": [
+      ".dual-graph/context-store.json"
+    ],
+    "file_path": ".dual-graph/context-store.json",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06T13:29:09.268813+00:00",
+    "created_epoch": 1780752549,
+    "updated_at": "2026-06-06T13:29:09.268813+00:00",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {
+      "source": "graph_register_edit",
+      "recent_action_kinds": [],
+      "recent_queries": [],
+      "edited": true
+    }
+  },
+  {
+    "id": "mem:1780752549248",
+    "kind": "edit_observation",
+    "content": "Edited during active session",
+    "tags": [
+      "fixed",
+      "two",
+      "crypto",
+      "data",
+      "layer",
+      "bugs",
+      "fetch_crypto_ohlcv",
+      "force_refresh"
+    ],
+    "files": [
+      "core/crypto_data.py"
+    ],
+    "file_path": "core/crypto_data.py",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06T13:29:09.248915+00:00",
+    "created_epoch": 1780752549,
+    "updated_at": "2026-06-06T13:29:09.248915+00:00",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {
+      "source": "graph_register_edit",
+      "recent_action_kinds": [],
+      "recent_queries": [],
+      "edited": true
+    }
+  },
+  {
+    "id": "mem:1780752549245",
+    "kind": "decision",
+    "content": "Fixed two crypto data-layer bugs in fetch_crypto_ohlcv: force_refresh no longer wipes accumulated cache history, and network failures fall back to local cache instead of crashing. Added network-free smoke test section 10.",
+    "tags": [
+      "fixed",
+      "two",
+      "crypto",
+      "data",
+      "layer",
+      "bugs",
+      "fetch_crypto_ohlcv",
+      "force_refresh"
+    ],
+    "files": [
+      "core/crypto_data.py",
+      "smoke_test.py",
+      ".dual-graph/context-store.json"
+    ],
+    "file_path": "core/crypto_data.py",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06T13:29:09.245505+00:00",
+    "created_epoch": 1780752549,
+    "updated_at": "2026-06-06T13:29:09.245505+00:00",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {
+      "window_sec": 120,
+      "recent_action_kinds": [],
+      "recent_queries": []
+    }
+  },
+  {
+    "id": "mem:1780752549260",
+    "kind": "edit_observation",
+    "content": "Edited during active session",
+    "tags": [
+      "fixed",
+      "two",
+      "crypto",
+      "data",
+      "layer",
+      "bugs",
+      "fetch_crypto_ohlcv",
+      "force_refresh"
+    ],
+    "files": [
+      "smoke_test.py"
+    ],
+    "file_path": "smoke_test.py",
+    "symbol_id": "",
+    "symbol_hash": "",
+    "created_at": "2026-06-06T13:29:09.260633+00:00",
+    "created_epoch": 1780752549,
+    "updated_at": "2026-06-06T13:29:09.260633+00:00",
+    "stale": false,
+    "stale_reason": "",
+    "observed_queries": [],
+    "evidence": {
+      "source": "graph_register_edit",
+      "recent_action_kinds": [],
+      "recent_queries": [],
+      "edited": true
+    }
+  }
+]

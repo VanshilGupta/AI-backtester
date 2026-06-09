@@ -90,38 +90,86 @@ class CostModel:
 
 @dataclass
 class CryptoCostModel:
-    """Per-trade crypto trading costs for Indian INR pairs (e.g. CoinDCX).
+    """Per-trade crypto trading costs. One model, two venue presets.
 
     The single most important difference from equities is **TDS asymmetry**.
-    Under Indian VDA rules a flat 1% TDS is withheld on the *sale value* of
-    every crypto sell (the exit), and is **not** charged on buys. Treating it
-    as a symmetric per-side cost would misprice every entry and exit — so the
-    engine charges buy and sell turnover at separate rates, and only the sell
-    rate carries TDS.
+    Under Indian VDA rules a flat 1% TDS applies to the *sale value* of every
+    crypto sell (the exit) and is **not** charged on buys. Treating it as a
+    symmetric per-side cost would misprice every entry and exit — so the engine
+    charges buy and sell turnover at separate rates, and only the sell rate
+    carries TDS.
 
-    All values are per side, in basis points of trade value (1 bps = 0.01%):
-      * `taker_fee_bps` / `maker_fee_bps` — exchange trading fee. CoinDCX's
-        standard spot fee is ~0.5% (50 bps); taker is the conservative default.
-      * `gst_pct` — 18% GST levied on the exchange fee (statutory in India).
+    The same model serves both supported venues; build it with the `coindcx()`
+    or `binance()` factory for the right preset:
+
+      * **CoinDCX (INR)** — Indian exchange. ~0.5% spot fee, 18% GST on the fee,
+        1% TDS *withheld* by the exchange on every sell. Quote = INR. This is
+        the tax/compliance-friendly route.
+      * **Binance (USDT)** — global exchange. 0.1% spot fee (0.075% if fees are
+        paid in BNB), **no** Indian GST levied by the venue, deep USDT-pair
+        liquidity (so tighter slippage). Quote = USDT. The 1% TDS is *not*
+        withheld by Binance, but an Indian resident is still legally liable for
+        it, so it is modelled by default (set `tds_pct=0` to see the
+        exchange-only cost) — over-estimating friction is the safe default.
+
+    All fee/slippage values are per side, in basis points (1 bps = 0.01%):
+      * `taker_fee_bps` / `maker_fee_bps` — exchange trading fee per side.
+      * `fee_discount_pct` — reduction applied to the exchange fee (e.g. Binance
+        gives 25% off when fees are paid in BNB). 0 for CoinDCX.
+      * `gst_pct` — GST levied on the exchange fee (18% on CoinDCX, 0 on Binance).
       * `slippage_bps` — modelled execution slippage per side.
       * `tds_pct` — 1% TDS, applied to the proceeds of every SELL only.
 
     Round trip cost = buy side (fee+GST+slippage) + sell side (fee+GST+slippage
-    +1% TDS). With the defaults that is ~2.5% per round trip — which is exactly
-    why crypto strategies must trade rarely to survive (the user's premise).
+    +1% TDS). CoinDCX defaults ≈ 2.5%/round trip; Binance ≈ 1.3% — which is why
+    the venue choice materially changes how often a strategy can afford to trade.
     """
 
     taker_fee_bps: float = 50.0       # CoinDCX standard taker (~0.5%)
     maker_fee_bps: float = 50.0       # CoinDCX standard maker (~0.5%)
     use_maker: bool = False           # taker is the safe/conservative default
+    fee_discount_pct: float = 0.0     # fee reduction (e.g. Binance BNB = 25%)
     gst_pct: float = 18.0             # GST on the exchange fee
     slippage_bps: float = 15.0        # modelled slippage per side
     tds_pct: float = 1.0              # 1% TDS on every sell's proceeds
+    venue: str = "CoinDCX"            # "CoinDCX" | "Binance" (label only)
+    quote_ccy: str = "INR"            # settlement currency: "INR" | "USDT"
+
+    # --- venue presets ------------------------------------------------------
+    @classmethod
+    def coindcx(cls, **overrides) -> "CryptoCostModel":
+        """CoinDCX INR preset: 0.5% fee, 18% GST, 1% TDS withheld, INR quote."""
+        base = dict(
+            taker_fee_bps=50.0, maker_fee_bps=50.0, use_maker=False,
+            fee_discount_pct=0.0, gst_pct=18.0, slippage_bps=15.0, tds_pct=1.0,
+            venue="CoinDCX", quote_ccy="INR",
+        )
+        base.update(overrides)
+        return cls(**base)
+
+    @classmethod
+    def binance(cls, **overrides) -> "CryptoCostModel":
+        """Binance USDT preset: 0.1% fee (BNB→0.075%), no GST, USDT quote.
+
+        TDS defaults to 1% (legally owed by an Indian resident, though Binance
+        does not withhold it). Slippage is tighter than CoinDCX thanks to the
+        deeper global USDT order books."""
+        base = dict(
+            taker_fee_bps=10.0, maker_fee_bps=10.0, use_maker=False,
+            fee_discount_pct=0.0, gst_pct=0.0, slippage_bps=10.0, tds_pct=1.0,
+            venue="Binance", quote_ccy="USDT",
+        )
+        base.update(overrides)
+        return cls(**base)
 
     # --- building blocks (all in bps unless noted) ---
-    def fee_bps(self) -> float:
-        """The exchange fee that applies, maker or taker, in bps."""
+    def base_fee_bps(self) -> float:
+        """The selected exchange fee (maker or taker) before any discount, bps."""
         return self.maker_fee_bps if self.use_maker else self.taker_fee_bps
+
+    def fee_bps(self) -> float:
+        """Effective exchange fee per side after any discount (e.g. BNB), in bps."""
+        return self.base_fee_bps() * (1.0 - self.fee_discount_pct / 100.0)
 
     def gst_bps(self) -> float:
         """GST charged on the exchange fee, in bps."""
@@ -193,13 +241,27 @@ DEFAULTS = EngineDefaults()
 # --- Crypto defaults --------------------------------------------------------
 # Small fixed start (the user's "play safe" premise). INR.
 CRYPTO_INITIAL_CAPITAL = 50_000.0
+# Binance settles in USDT; a comparable small starting stake (~₹50k ≈ $600).
+CRYPTO_INITIAL_CAPITAL_USDT = 600.0
 # Risk-free rate for crypto Sharpe/Sortino. Crypto is most often judged vs 0,
 # but an INR cash rate is the honest opportunity cost; kept editable in the UI.
 CRYPTO_RISK_FREE_RATE = 0.06
 # CoinDCX min order value (INR). Trades whose INR notional falls below this
 # cannot be placed live, so the execution layer can drop them in the backtest.
 CRYPTO_MIN_NOTIONAL_INR = 200.0
+# Binance min order value (USDT). Spot pairs enforce a NOTIONAL filter ~5-10
+# USDT; 10 is a safe, conservative floor matching most BTC/ETH USDT pairs.
+CRYPTO_MIN_NOTIONAL_USDT = 10.0
 DEFAULT_CRYPTO_BENCHMARK = "Buy & Hold (HODL)"
+
+# The two supported crypto venues, surfaced as a toggle in the app. Each maps to
+# a cost preset (CryptoCostModel.coindcx / .binance), a data source and a quote
+# currency. CoinDCX = INR (tax/compliance route); Binance = USDT (lower fees,
+# deeper history).
+CRYPTO_VENUE_COINDCX = "CoinDCX (INR)"
+CRYPTO_VENUE_BINANCE = "Binance (USDT)"
+CRYPTO_VENUES = [CRYPTO_VENUE_COINDCX, CRYPTO_VENUE_BINANCE]
+DEFAULT_CRYPTO_VENUE = CRYPTO_VENUE_COINDCX
 
 # Default benchmark the strategy is judged against. Keys map to
 # core.benchmark.BENCHMARKS.

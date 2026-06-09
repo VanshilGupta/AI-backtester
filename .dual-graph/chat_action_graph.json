@@ -26,6 +26,51 @@
     {
       "id": "core\\indicators.py",
       "type": "file"
+    },
+    {
+      "id": "query:improve crypto functionality crypto_data crypto_analytics execution bot",
+      "type": "query",
+      "meta": {
+        "text": "improve crypto functionality - crypto_data, crypto_analytics, execution, bot"
+      }
+    },
+    {
+      "id": "core\\execution.py",
+      "type": "file"
+    },
+    {
+      "id": "bot\\exchange.py",
+      "type": "file"
+    },
+    {
+      "id": "bot\\__init__.py",
+      "type": "file"
+    },
+    {
+      "id": "query:(empty)",
+      "type": "query",
+      "meta": {
+        "text": ""
+      }
+    },
+    {
+      "id": "action:edit:1780752549",
+      "type": "action",
+      "meta": {
+        "summary": "Fixed two crypto data-layer bugs in fetch_crypto_ohlcv: force_refresh no longer wipes accumulated cache history, and network failures fall back to local cache instead of crashing. Added network-free smoke test section 10."
+      }
+    },
+    {
+      "id": "core/crypto_data.py",
+      "type": "file"
+    },
+    {
+      "id": "smoke_test.py",
+      "type": "file"
+    },
+    {
+      "id": ".dual-graph/context-store.json",
+      "type": "file"
     }
   ],
   "edges": [
@@ -58,9 +103,124 @@
       "to": "core\\indicators.py",
       "rel": "retrieved",
       "ts": 1780749250
+    },
+    {
+      "from": "query:improve crypto functionality crypto_data crypto_analytics execution bot",
+      "to": "core\\crypto_analytics.py",
+      "rel": "retrieved",
+      "ts": 1780749492
+    },
+    {
+      "from": "query:improve crypto functionality crypto_data crypto_analytics execution bot",
+      "to": "core\\crypto_data.py",
+      "rel": "retrieved",
+      "ts": 1780749492
+    },
+    {
+      "from": "query:improve crypto functionality crypto_data crypto_analytics execution bot",
+      "to": "core\\execution.py",
+      "rel": "retrieved",
+      "ts": 1780749492
+    },
+    {
+      "from": "query:improve crypto functionality crypto_data crypto_analytics execution bot",
+      "to": "bot\\exchange.py",
+      "rel": "retrieved",
+      "ts": 1780749492
+    },
+    {
+      "from": "query:improve crypto functionality crypto_data crypto_analytics execution bot",
+      "to": "bot\\__init__.py",
+      "rel": "retrieved",
+      "ts": 1780749492
+    },
+    {
+      "from": "query:(empty)",
+      "to": "core\\crypto_data.py",
+      "rel": "read",
+      "ts": 1780749505,
+      "meta": {
+        "mode": "full"
+      }
+    },
+    {
+      "from": "query:(empty)",
+      "to": "core\\crypto_analytics.py",
+      "rel": "read",
+      "ts": 1780749505,
+      "meta": {
+        "mode": "full"
+      }
+    },
+    {
+      "from": "query:(empty)",
+      "to": "core\\execution.py",
+      "rel": "read",
+      "ts": 1780749505,
+      "meta": {
+        "mode": "full"
+      }
+    },
+    {
+      "from": "action:edit:1780752549",
+      "to": "core/crypto_data.py",
+      "rel": "edited",
+      "ts": 1780752549
+    },
+    {
+      "from": "action:edit:1780752549",
+      "to": "smoke_test.py",
+      "rel": "edited",
+      "ts": 1780752549
+    },
+    {
+      "from": "action:edit:1780752549",
+      "to": ".dual-graph/context-store.json",
+      "rel": "edited",
+      "ts": 1780752549
     }
   ],
-  "files": {},
+  "files": {
+    "core\\crypto_data.py": {
+      "query_terms": [],
+      "cached_content": "\"\"\"Crypto OHLCV ingestion from CoinDCX - the same venue you'll trade on.\n\nWhy this exists (the user's premise): a crypto backtest is only honest if the\nprices come from the exchange you actually execute on, in the quote currency\nyou settle in. So this pulls candles straight from CoinDCX's public mar",
+      "cached_chars": 13767,
+      "cached_tokens_est": 3441,
+      "last_action": "read",
+      "last_ts": 1780749505
+    },
+    "core\\crypto_analytics.py": {
+      "query_terms": [],
+      "cached_content": "\"\"\"Crypto-specific analytics layered on top of the shared engine/metrics.\n\nThree things matter far more in crypto than in equities, and each has a module\nsection here:\n\n1. Cost / TDS drag  \u2014 the 1% TDS-on-every-sell plus ~0.5% fees make turnover\n   brutally expensive. This decomposes exactly how muc",
+      "cached_chars": 11076,
+      "cached_tokens_est": 2769,
+      "last_action": "read",
+      "last_ts": 1780749505
+    },
+    "core\\execution.py": {
+      "query_terms": [],
+      "cached_content": "\"\"\"Execution-realism constraints for crypto (and any fractional market).\n\nBacktests silently assume every position change can be executed. On a real\nexchange a trade below the **minimum order notional** simply cannot be placed,\nso tiny rebalances (especially from volatility targeting) would never ha",
+      "cached_chars": 3184,
+      "cached_tokens_est": 796,
+      "last_action": "read",
+      "last_ts": 1780749505
+    },
+    "core/crypto_data.py": {
+      "last_action": "edited",
+      "last_ts": "2026-06-06T13:29:09.245505+00:00",
+      "edited_count": 1
+    },
+    "smoke_test.py": {
+      "last_action": "edited",
+      "last_ts": "2026-06-06T13:29:09.245505+00:00",
+      "edited_count": 1
+    },
+    ".dual-graph/context-store.json": {
+      "last_action": "edited",
+      "last_ts": "2026-06-06T13:29:09.245505+00:00",
+      "edited_count": 1
+    }
+  },
   "actions": [
     {
       "ts": 1780749250,
@@ -77,6 +237,41 @@
         "kind": "continue_retrieve",
         "query": "project overview, code quality improvements, architecture, crypto backtester"
       }
+    },
+    {
+      "ts": 1780749492,
+      "kind": "retrieve",
+      "payload": {
+        "kind": "retrieve",
+        "query": "improve crypto functionality - crypto_data, crypto_analytics, execution, bot"
+      }
+    },
+    {
+      "ts": 1780749492,
+      "kind": "continue_retrieve",
+      "payload": {
+        "kind": "continue_retrieve",
+        "query": "improve crypto functionality - crypto_data, crypto_analytics, execution, bot"
+      }
+    },
+    {
+      "ts": 1780752549,
+      "kind": "register_edit",
+      "payload": {
+        "kind": "register_edit"
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "ts": 1780752549,
+      "summary": "Fixed two crypto data-layer bugs in fetch_crypto_ohlcv: force_refresh no longer wipes accumulated cache history, and network failures fall back to local cache instead of crashing. Added network-free smoke test section 10.",
+      "files": [
+        "core/crypto_data.py",
+        "smoke_test.py",
+        ".dual-graph/context-store.json"
+      ],
+      "scope": "global"
     }
   ]
 }

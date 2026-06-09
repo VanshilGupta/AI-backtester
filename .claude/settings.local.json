@@ -1,37 +1,43 @@
 {
-    "hooks":  {
-                  "SessionStart":  [
-                                       {
-                                           "hooks":  [
-                                                         {
-                                                             "command":  "powershell -NoProfile -File \"C:/Personal/backtester/.dual-graph/prime.ps1\"",
-                                                             "type":  "command"
-                                                         }
-                                                     ],
-                                           "matcher":  ""
-                                       }
-                                   ],
-                  "Stop":  [
-                               {
-                                   "hooks":  [
-                                                 {
-                                                     "command":  "powershell -NoProfile -File \"C:/Personal/backtester/.dual-graph/stop_hook.ps1\"",
-                                                     "type":  "command"
-                                                 }
-                                             ],
-                                   "matcher":  ""
-                               }
-                           ],
-                  "PreCompact":  [
-                                     {
-                                         "hooks":  [
-                                                       {
-                                                           "command":  "powershell -NoProfile -File \"C:/Personal/backtester/.dual-graph/prime.ps1\"",
-                                                           "type":  "command"
-                                                       }
-                                                   ],
-                                         "matcher":  ""
-                                     }
-                                 ]
-              }
+  "permissions": {
+    "allow": [
+      "mcp__dual-graph__graph_read",
+      "mcp__dual-graph__graph_register_edit"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -File \"C:/Personal/backtester/.dual-graph/prime.ps1\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -File \"C:/Personal/backtester/.dual-graph/stop_hook.ps1\""
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -File \"C:/Personal/backtester/.dual-graph/prime.ps1\""
+          }
+        ]
+      }
+    ]
+  }
 }
