@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from .config import BotConfig
-from .exchange import CoinDCXClient, OrderIntent
+from .exchange import OrderIntent, make_client
 from .strategy_runtime import StrategyRuntime
 
 _INTERVAL_SECONDS = {
@@ -70,7 +70,7 @@ def tick(cfg: BotConfig, base_dir: Path) -> dict:
     journal_path = _resolve(base_dir, cfg.journal_path)
     state = _load_state(state_path)
 
-    client = CoinDCXClient(dry_run=cfg.dry_run)
+    client = make_client(cfg.venue, dry_run=cfg.dry_run)
     df, fetch = client.fetch_candles(cfg.pair, cfg.interval, cfg.warmup_bars)
     runtime = StrategyRuntime(cfg.strategy_code, cfg.max_position_fraction)
     sig = runtime.latest_signal(df)
@@ -135,10 +135,11 @@ def tick(cfg: BotConfig, base_dir: Path) -> dict:
     if fetch.notes:
         for n in fetch.notes:
             print(f"[data] {n}")
+    _q = cfg.quote_ccy or "INR"
     print(
         f"[{row['ts_utc']}] bar {row['bar_time']} close {row['close']} | "
         f"{current:+.2f} -> {target:+.2f} | {action} {status} "
-        f"(notional INR {row['notional_inr']:,.0f}, TDS est INR "
+        f"(notional {_q} {row['notional_inr']:,.0f}, TDS est {_q} "
         f"{row['tds_estimate_inr']:,.0f}) {note}"
     )
     return row
@@ -156,8 +157,8 @@ def main() -> None:
     base_dir = cfg_path.parent
 
     mode = "DRY-RUN (paper)" if cfg.dry_run else "LIVE"
-    print(f"=== Bot start | {cfg.strategy_name} | {cfg.pair} {cfg.interval} | "
-          f"{mode} ===")
+    print(f"=== Bot start | {cfg.strategy_name} | {cfg.venue} | "
+          f"{cfg.pair} {cfg.interval} | {mode} ===")
     if not cfg.dry_run:
         print("!! LIVE MODE — real orders will be attempted. Ctrl+C to abort. !!")
 

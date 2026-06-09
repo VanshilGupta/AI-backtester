@@ -1,9 +1,17 @@
-# Crypto Trading Bot (CoinDCX)
+# Crypto Trading Bot (CoinDCX / Binance)
 
 Runs a strategy you backtested in the app, live or on paper, 24×7. It is built
 around one principle: **parity** — the bot uses the exact same `generate_signals`
 code, the same closed-candle data from the same exchange, and the same
 min-notional rule that the backtest used. What you tested is what trades.
+
+**Two venues, one bot.** The exported config carries a `venue` field and the
+runner routes automatically:
+
+| Venue | Quote | Fees | GST | TDS | Data | Min notional |
+|---|---|---|---|---|---|---|
+| **CoinDCX** | INR | 0.5% / side | 18% on fee | 1% withheld on every sell | INR pairs, ~1000-bar history | ~₹200 |
+| **Binance** | USDT | 0.1% / side (0.075% with BNB) | none | 1% owed but **not** withheld — self-deposit | USDT pairs, full history | ~10 USDT |
 
 > **Default is paper (dry-run).** No real order is ever placed unless you set
 > `"dry_run": false` in the config **and** provide API keys in the environment.
@@ -13,10 +21,11 @@ min-notional rule that the backtest used. What you tested is what trades.
 
 ## 1. Export a strategy from the app
 
-In the Streamlit app, switch **Market → Crypto**, build and backtest a strategy
-you're happy with, then open **"📦 Export to bot"** and download
-`bot_config.json`. It contains the strategy code, pair, interval, capital, the
-crypto cost model, and the min-notional rule — everything the bot needs.
+In the Streamlit app, switch **Market → Crypto**, pick the **venue** (CoinDCX
+INR or Binance USDT), build and backtest a strategy you're happy with, then open
+**"📦 Export to bot"** and download `bot_config.json`. It contains the venue,
+strategy code, pair, interval, capital, the crypto cost model, and the
+min-notional rule — everything the bot needs.
 
 ## 2. Run it (paper mode)
 
@@ -36,18 +45,25 @@ current position across restarts and never double-acts on the same candle.
 
 ## 3. Going live (only after paper works)
 
-1. Create CoinDCX API keys (trading enabled). **Never commit them.**
+1. Create API keys (trading enabled) for your venue. **Never commit them.**
 2. Export them in the bot's environment:
    ```bash
+   # CoinDCX route
    export COINDCX_API_KEY="..."
    export COINDCX_API_SECRET="..."
+   # Binance route
+   export BINANCE_API_KEY="..."
+   export BINANCE_API_SECRET="..."
    ```
 3. Set `"dry_run": false` in `bot_config.json`.
 4. Implement the marked integration point in `bot/exchange.py`
-   (`place_market_order` → CoinDCX `/orders/create`, converting an INR notional
-   to a base quantity at the latest price). It is intentionally left as an
-   explicit edit so going live is a conscious act, not an accident.
-5. Start with a **tiny** `capital_inr` and a realistic `min_notional_inr`.
+   (`place_market_order`): for CoinDCX, the `/orders/create` call (INR notional
+   → base quantity at the latest price); for Binance, `POST /api/v3/order`
+   (market BUY via `quoteOrderQty`, SELL via computed base qty). Both are
+   intentionally left as explicit edits so going live is a conscious act, not an
+   accident.
+5. Start with a **tiny** `capital_inr` (the quote-currency amount — INR or USDT)
+   and a realistic `min_notional_inr`.
 
 ## 4. Deploy on a cheap VPS (24×7)
 
@@ -67,7 +83,8 @@ use a `systemd` service running `--loop` with `Restart=always`.
 
 - **Same code** — the bot compiles the exported `generate_signals` in the same
   AST sandbox; it does not re-implement anything. ✓ (automatic)
-- **Same data venue & quote** — CoinDCX, INR pairs, UTC candles. ✓
+- **Same data venue & quote** — the venue and quote currency from the backtest
+  (CoinDCX/INR or Binance/USDT), UTC candles. ✓
 - **Closed candles only** — the bot reads the signal off the last *closed* bar
   and acts immediately, the live equivalent of the backtest's 1-bar lag. ✓
 - **Same min-notional** — sub-minimum rebalances are skipped, exactly as in the
@@ -84,7 +101,7 @@ use a `systemd` service running `--loop` with `Restart=always`.
 | File | Purpose |
 |---|---|
 | `config.py` | `BotConfig` dataclass + JSON load/save (the app exports this). |
-| `exchange.py` | CoinDCX client: public candles (reuses `core.crypto_data`), signed order placement (guarded; paper by default). |
+| `exchange.py` | CoinDCX **and** Binance clients (`make_client` routes by venue): public candles (reuse `core.crypto_data`), signed order placement (guarded; paper by default). |
 | `strategy_runtime.py` | Loads & sandboxes the strategy code, returns the latest closed-bar signal. |
 | `runner.py` | The tick loop: signal → diff → min-notional → order → journal. |
 

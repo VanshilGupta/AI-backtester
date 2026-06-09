@@ -402,4 +402,129 @@ assert np.isclose(live_sig.target, expected_last), \
 print(f"  bot parity: live signal {live_sig.target:.2f} == backtest "
       f"target {expected_last:.2f}  [ok]")
 
+# (10) Crypto data cache: force_refresh preserves accumulated deep history, and
+#      a network failure falls back to the local cache instead of crashing.
+#      Both are exercised offline by monkeypatching the network fetch.
+import tempfile
+import pathlib
+import core.crypto_data as cdata
+
+
+def _mk_candles(start, periods, freq="1d", base=100.0):
+    idx = pd.date_range(start, periods=periods, freq=freq)  # tz-naive UTC
+    px = base + np.arange(periods, dtype=float)
+    return pd.DataFrame({
+        "date": idx, "open": px, "high": px + 1.0, "low": px - 1.0,
+        "close": px, "volume": np.full(periods, 10.0),
+    })
+
+
+with tempfile.TemporaryDirectory() as _tmp:
+    _orig_dir, _orig_fetch = cdata._CACHE_DIR, cdata._fetch_history
+    try:
+        cdata._CACHE_DIR = pathlib.Path(_tmp)
+        # Seed deep history on disk (old bars CoinDCX would no longer serve).
+        cdata._save_cache("I-BTC_INR", "1d", _mk_candles("2020-01-01", 600))
+
+        # force_refresh: the network returns only a recent tail; the saved cache
+        # must still contain the full union (deep history must NOT be wiped).
+        tail = _mk_candles("2021-08-20", 50, base=700.0)  # overlaps deep tail
+        cdata._fetch_history = lambda *a, **k: tail.copy()
+        res = cdata.fetch_crypto_ohlcv("BTC/INR", interval="1d",
+                                       force_refresh=True)
+        saved = cdata._load_cache("I-BTC_INR", "1d")
+        assert len(saved) >= 600, \
+            f"force_refresh wiped history: {len(saved)} rows saved (want >=600)"
+        assert pd.Timestamp(saved["date"].min()) == pd.Timestamp("2020-01-01"), \
+            "force_refresh lost the earliest cached bar"
+        print(f"  data: force_refresh preserved {len(saved)} cached bars "
+              f"(deep history kept)  [ok]")
+
+        # Offline: the network raises, but a full cache exists -> serve cache.
+        def _boom(*a, **k):
+            raise ValueError("simulated network outage")
+        cdata._fetch_history = _boom
+        off = cdata.fetch_crypto_ohlcv("BTC/INR", interval="1d")
+        assert off.rows >= 600, "offline fallback should serve cached history"
+        assert any("cache" in n.lower() for n in off.notes), \
+            "offline fallback must note that data came from cache"
+        print(f"  data: offline fallback served {off.rows} cached bars, "
+              f"no crash  [ok]")
+
+        # Offline with NO cache must still raise (honest failure, no fabrication).
+        cdata._CACHE_DIR = pathlib.Path(_tmp) / "empty"
+        raised = False
+        try:
+            cdata.fetch_crypto_ohlcv("ETH/INR", interval="1d")
+        except ValueError:
+            raised = True
+        assert raised, "offline with no cache must raise, not fabricate data"
+        print("  data: offline + no cache raises honestly  [ok]")
+    finally:
+        cdata._CACHE_DIR, cdata._fetch_history = _orig_dir, _orig_fetch
+
+# === BINANCE ROUTE ==========================================================
+print("\n=== BINANCE ===")
+from core.constants import CRYPTO_MIN_NOTIONAL_USDT
+from bot.exchange import BinanceClient, CoinDCXClient, make_client
+
+# (B1) Binance preset: cheaper round trip than CoinDCX, no GST, USDT quote,
+#      but the TDS asymmetry (sell > buy by exactly the TDS rate) is preserved.
+bcm = CryptoCostModel.binance()
+assert bcm.venue == "Binance" and bcm.quote_ccy == "USDT", "binance preset metadata"
+assert bcm.gst_pct == 0.0, "Binance levies no Indian GST on the fee"
+assert np.isclose(bcm.fee_bps(), 10.0), "Binance standard fee is 0.1% (10 bps)"
+assert bcm.round_trip_pct() < ccm.round_trip_pct(), \
+    "Binance round trip must be cheaper than CoinDCX"
+assert np.isclose(bcm.sell_cost_rate() - bcm.buy_cost_rate(), bcm.tds_rate()), \
+    "TDS asymmetry must hold on Binance too"
+print(f"  binance preset: fee {bcm.fee_bps():.1f} bps, GST {bcm.gst_pct:.0f}%, "
+      f"round trip {bcm.round_trip_pct():.3f}% (< CoinDCX "
+      f"{ccm.round_trip_pct():.3f}%)  [ok]")
+
+# (B2) BNB discount reduces the effective fee 25% (0.1% -> 0.075%).
+bcm_bnb = CryptoCostModel.binance(fee_discount_pct=25.0)
+assert np.isclose(bcm_bnb.fee_bps(), 7.5), "BNB 25% discount -> 7.5 bps fee"
+assert bcm_bnb.round_trip_pct() < bcm.round_trip_pct(), "BNB makes it cheaper still"
+print(f"  BNB discount: fee {bcm_bnb.fee_bps():.2f} bps "
+      f"(round trip {bcm_bnb.round_trip_pct():.3f}%)  [ok]")
+
+# (B3) Full pipeline on the Binance cost model: cost drag still reconciles, and
+#      because there is no GST + lower fees, total cost is below the CoinDCX run.
+bbt_cfg = BacktestConfig(initial_capital=600.0, execution_lag=1, cost_model=bcm)
+bexec = ExecutionConfig(enabled=True, min_notional=CRYPTO_MIN_NOTIONAL_USDT,
+                        initial_capital=600.0)
+brr = run_full(
+    cdf, cspec, bbt_cfg, benchmark_name="Buy & Hold (HODL)",
+    risk_free_rate=0.06, benchmarks=CRYPTO_BENCHMARKS, exec_cfg=bexec,
+    market="crypto",
+)
+bcd = brr.cost_drag
+assert brr.ok and bcd is not None, "binance run_full / cost_drag missing"
+assert np.isclose(bcd.total_inr, brr.result.total_costs, atol=1e-6), \
+    "binance cost drag must reconcile to total_costs"
+assert np.isclose(bcd.fees_inr + bcd.slippage_inr + bcd.tds_inr, bcd.total_inr), \
+    "binance cost components must sum to total"
+assert bcd.tds_inr > 0, "TDS still modelled on Binance by default"
+print(f"  binance run_full: ok={brr.ok} score {brr.verdict.score}/10 "
+      f"trades {brr.metrics.num_trades}; cost drag reconciles "
+      f"(TDS {bcd.tds_share_of_total:.0%})  [ok]")
+
+# (B4) Bot config round-trips with the Binance venue and the runner picks the
+#      BinanceClient for it (CoinDCX otherwise).
+bbc = BotConfig(strategy_name=cspec.name, strategy_code=cspec.code,
+                direction="long_only", venue="Binance", quote_ccy="USDT",
+                pair="BTC/USDT", pair_code="BTCUSDT", interval="4h",
+                capital_inr=600.0, min_notional_inr=10.0,
+                taker_fee_bps=10.0, maker_fee_bps=10.0, gst_pct=0.0,
+                slippage_bps=10.0, tds_pct=1.0)
+bbc2 = BotConfig.from_dict({"schema": 1, **__import__("json").loads(bbc.to_json())})
+assert bbc2.venue == "Binance" and bbc2.pair_code == "BTCUSDT", \
+    "binance bot config round-trip lost venue/pair"
+assert isinstance(make_client("Binance", dry_run=True), BinanceClient), \
+    "make_client must return BinanceClient for the Binance venue"
+assert isinstance(make_client("CoinDCX", dry_run=True), CoinDCXClient), \
+    "make_client must return CoinDCXClient for the CoinDCX venue"
+print("  bot: Binance config round-trips, make_client routes by venue  [ok]")
+
 print("\nALL CHECKS PASSED")

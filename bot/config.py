@@ -22,14 +22,16 @@ class BotConfig:
     strategy_code: str            # the generate_signals(df) source, sandboxed
     direction: str = "long_only"
 
-    # --- market / data ---
-    pair: str = "BTC/INR"         # friendly name
-    pair_code: str = "I-BTC_INR"  # CoinDCX pair code
+    # --- venue / market / data ---
+    venue: str = "CoinDCX"        # "CoinDCX" (INR) | "Binance" (USDT)
+    quote_ccy: str = "INR"        # settlement currency: "INR" | "USDT"
+    pair: str = "BTC/INR"         # friendly name (e.g. BTC/INR or BTC/USDT)
+    pair_code: str = "I-BTC_INR"  # venue symbol (CoinDCX I-BTC_INR / Binance BTCUSDT)
     interval: str = "4h"          # 1h | 4h | 1d ...
 
-    # --- capital & execution ---
-    capital_inr: float = 50_000.0
-    min_notional_inr: float = 200.0
+    # --- capital & execution (amounts are in the quote currency) ---
+    capital_inr: float = 50_000.0       # quote-ccy capital (INR or USDT)
+    min_notional_inr: float = 200.0     # quote-ccy min order value
     warmup_bars: int = 400        # candles pulled each tick for indicator warmup
     max_position_fraction: float = 1.0  # cap on |target| the bot will hold
 
@@ -37,6 +39,7 @@ class BotConfig:
     taker_fee_bps: float = 50.0
     maker_fee_bps: float = 50.0
     use_maker: bool = False
+    fee_discount_pct: float = 0.0  # e.g. Binance BNB 25% discount
     gst_pct: float = 18.0
     slippage_bps: float = 15.0
     tds_pct: float = 1.0
